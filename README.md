@@ -1,9 +1,9 @@
 # Claude Code YouTube Skill
 
 The `work-with-youtube` skill lets Claude Code read YouTube videos. It uses
-captions and metadata from a YouTube MCP server first, and asks Gemini only about
-what captions cannot supply, such as a slide, a board, or a video with no
-captions.
+captions and metadata from a YouTube MCP server first, and asks Gemini, through
+OpenRouter, only about what captions cannot supply, such as a slide, a board,
+or a video with no captions.
 
 It comes from [`codex-youtube-skill`](https://github.com/DRanger666/codex-youtube-skill),
 which began as a ChatGPT Work skill. The shared history is kept here, and much of
@@ -11,9 +11,9 @@ what it built was later removed as more machinery than the job needed.
 
 ## Install
 
-Gemini transcripts need [yt-dlp](https://github.com/yt-dlp/yt-dlp), with its
-JavaScript challenge solvers, and ffmpeg; yt-dlp uses Node, which the YouTube
-server also needs, for YouTube's challenges:
+Gemini requests need [yt-dlp](https://github.com/yt-dlp/yt-dlp), with its
+JavaScript challenge solvers, and ffmpeg (with ffprobe); yt-dlp uses Node, which
+the YouTube server also needs, for YouTube's challenges:
 
 ```sh
 uv tool install 'yt-dlp[default]'   # its own environment; the command goes in ~/.local/bin
@@ -42,29 +42,37 @@ the session to load it.
 `~/.claude.json`. Edit the file directly, because `claude mcp add --env` would
 put the key in a command line.
 
-Gemini keys go in `~/.claude/secrets/work-with-youtube.env`, mode `0600`:
+Gemini is reached through [OpenRouter](https://openrouter.ai), with one key in
+`~/.claude/secrets/openrouter.env`, mode `0600`:
 
 ```text
-GEMINI_API_KEY=...
-GEMINI_API_KEY_LABEL=paid, project youtube-gemini
-GEMINI_API_KEY_FALLBACK=...
-GEMINI_API_KEY_FALLBACK_LABEL=free, old project
+OPENROUTER_API_KEY=...
 ```
 
-Only `GEMINI_API_KEY` is required. With one key, leave out both fallback
-lines; to switch to another key, replace the value and its label. The next
-request uses whatever the file holds.
-
-A fallback adds capacity only if it comes from a different Google Cloud
-project, since Gemini's quota is per project. It does not help when Gemini is
-overloaded, since both keys reach the same model.
-
-Labels are optional and not secret: they say where a key came from, such as its
-account, project and tier. Each request's record names the keys it had, with
-their labels and a fingerprint, the first 8 hex digits of the key's SHA-256,
-which tells keys apart without revealing them. To find which record used a key
+An `OPENROUTER_API_KEY` in the environment takes its place. Each request's
+record keeps the key's fingerprint, the first 8 hex digits of its SHA-256,
+which tells keys apart without revealing them. To find which records used a key
 you hold, compute its fingerprint the same way without printing the key, for
 example `read -rs key; printf %s "$key" | sha256sum | cut -c1-8`.
+
+## One route: OpenRouter, pinned to Google AI Studio
+
+Earlier versions called Google's Gemini API directly with up to two keys,
+resting a rate-limited key and moving to the other, to stretch free quotas.
+That is gone: every request goes to OpenRouter's Chat Completions with one key,
+and every request is paid. Two routes in parallel would mean two request and
+answer formats and a hand-over between them that needs its own tests.
+
+Requests are pinned to Google AI Studio's standard endpoint, with no fallback
+(`provider: {only: ["google-ai-studio"], allow_fallbacks: false,
+require_parameters: true}`). On Vertex, the other provider OpenRouter offers
+for Gemini, a Bengali transcript's times fell behind by up to 16 seconds in
+5 answers of 5, while AI Studio's held; `require_parameters` keeps out any
+endpoint that would ignore the transcript schema. Evidence:
+`2026-11-22-transcript-schema` and `2026-11-23-schema-thinking` in the
+experiments. When Gemini is overloaded or rate limited, the script waits and
+retries; a 402 means the balance needs topping up (OpenRouter refuses video
+below $1.00 of balance, whatever the request costs).
 
 ## Media: each video downloaded once, whole
 
@@ -101,17 +109,23 @@ longer used and can be deleted.
 ## Transcripts
 
 A Gemini transcript needs only the sound, so the script cuts the clip from the
-kept audio track, sends it as mono MP3, and moves the answer's timestamps from
-the start of the clip to the start of the video. Questions about what is on
-screen still send the YouTube link with the clip's range.
+kept audio track, sends it as mono MP3 (`input_audio`), and moves the answer's
+timestamps from the start of the clip to the start of the video. The schema
+goes as a strict `response_format`.
 
 On 2026-11-20 the same 60-second clip took 7,202 input tokens as video and
 2,813 as audio, with transcripts that matched: video frames cost 75 tokens a
 second and the audio 30.
 
-Video links are reduced to `https://www.youtube.com/watch?v=VIDEO_ID` before
-use, in both modes. Given a link with a time in it, Gemini lost the video and
-billed the page as text instead.
+## Questions about a clip
+
+OpenRouter passes a YouTube link to Gemini only whole, so for a question the
+script cuts the clip from the kept files: 360p, x264 crf 30, with the kept
+audio as mono AAC, about 0.7 MB a minute, sent inline as `video_url`. Gemini
+hears the sound track too, and reads a 360p clip as well as a 720p one, since it
+reads frames at a fixed size. A clip costs about 101 tokens a second (75 for
+the frames, 26 for the sound). Evidence: `2026-11-20-video-clips` and
+`2026-11-21-video-openrouter` in the experiments.
 
 ## Request records
 
@@ -122,23 +136,23 @@ alike, since both run the same script. A record holds:
 
 - the clip, the prompt, the model and settings, who asked (`claude-code` or the
   connector), and the caller's note on why it chose those settings
-- for a transcript, the media: whether it was downloaded or already kept, the
-  yt-dlp version and any upgrade, and the kept files; and the clip: its size,
-  and whether the timestamps were moved to the video's time (not when the
-  answer was cut off)
-- the keys (name, label, fingerprint) and each attempt (key name, HTTP status,
-  time, error)
-- Gemini's finish reason, its `usageMetadata` exactly as returned, and its
-  thought summary
+- the media: whether it was downloaded or already kept, the yt-dlp version and
+  any upgrade, and the kept files; and the clip: its size, and for a transcript
+  whether the timestamps were moved to the video's time (not when the answer
+  was cut off)
+- the key's fingerprint and each attempt (HTTP status, time, error)
+- Gemini's finish reason (OpenRouter's `native_finish_reason`), OpenRouter's
+  `usage` exactly as returned, with the cost in dollars, the provider and
+  service tier that served it, and the thought summary (`message.reasoning`)
 - the path of the saved answer, or the error
 
 The thought summary is Google's summary of the model's reasoning, not the
 reasoning itself, which the API does not return; the thinking tokens are billed
-in full all the same. For example, the token counts of the last ten requests:
+in full all the same. For example, the tokens and cost of the last ten requests:
 
 ```sh
 tail -n 10 ~/.claude/mcp-servers/youtube/state/gemini-requests.jsonl \
-  | jq -c '{id, outcome, finish_reason, usage: .usage | {promptTokenCount, thoughtsTokenCount, candidatesTokenCount}}'
+  | jq -c '{id, outcome, finish_reason, usage: .usage | {prompt_tokens, completion_tokens, cost}}'
 ```
 
 ## Development

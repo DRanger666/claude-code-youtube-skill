@@ -76,9 +76,9 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
   --output "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/mcp-servers/youtube/state/VIDEO_ID/transcript-0-600.json"
 ```
 
-The first transcript of a video downloads the whole video once and keeps it, so
-it can take minutes (about 2.5 for a 78-minute video); later requests on that
-video start at once. Run a first request on a long video in the background.
+The first request on a video, of any kind, downloads the whole video once and
+keeps it, so it can take minutes (about 2.5 for a 78-minute video); later
+requests on that video start at once. Run a first request on a long video in the background.
 Kept videos use disk until deleted (about 4 MB a minute of video). When the
 user is done with a video, or asks, list and delete them:
 
@@ -87,7 +87,8 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/media.py" list
 python3 "${CLAUDE_SKILL_DIR}/scripts/media.py" delete VIDEO_ID
 ```
 
-A one-off question prints its answer and saves nothing:
+A one-off question prints its answer and saves nothing. Gemini gets the clip
+as video at 360p with its sound, so it sees and hears it:
 
 ```sh
 python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
@@ -97,7 +98,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
 For reusable material, add `--output` with the same naming, and save only what is
 worth reusing.
 
-The defaults suit a first request: `gemini-4-hydrogen`, thinking level
+The defaults suit a first request: `google/gemini-4-hydrogen`, thinking level
 `medium`, and no output limit below the model's maximum. Settings exist
 so that you and the user can learn what each kind of request needs, so change
 them for a reason, tell the user what you changed and why, and put the reason
@@ -114,35 +115,39 @@ in `--note`, which the record keeps:
   request can cost. Google advises lowering the thinking level rather than
   setting a small limit, which cuts the answer off but still bills the
   thinking.
-- `--model`: change it only with the user.
+- `--model`: an OpenRouter model ID; change it only with the user.
 
-The script tries the primary key, moves to the fallback when a key is rate
-limited or rejected, and rests a rate-limited key until Gemini says it can be
-used again. If every key is resting it reports the wait; do not retry sooner.
-When Gemini is overloaded (503) or unreachable, it retries the same key, waiting
-about 75 seconds in all between tries; since Gemini can take a minute to refuse
-each one, this can last several minutes. If it then reports "Gemini overloaded",
-try again a few minutes later; other errors repeat, so change the request.
+Requests go through OpenRouter, to Google AI Studio only. When Gemini is
+overloaded or rate limited (429, 503) or unreachable, the script retries,
+waiting about 75 seconds in all between tries; since each refusal can take a
+minute, this can last several minutes. If it then reports "Gemini overloaded",
+try again a few minutes later. "OpenRouter balance too low" means the user must
+top up their OpenRouter balance (video needs at least $1.00 of it); other errors
+repeat, so change the request.
 
 Every request, including one that fails, is recorded as one JSON line in
 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/mcp-servers/youtube/state/gemini-requests.jsonl`:
-the clip, the settings, each attempt, Gemini's finish reason and token counts,
-its summary of its own thinking, and where the answer went. The script's last stderr line before any error
+the clip, the settings, each attempt, Gemini's finish reason, the token counts
+and cost, its summary of its own thinking, and where the answer went. The script's last stderr line before any error
 summarizes it and gives its id. Read the records when a request goes wrong or
 when choosing settings for the next one.
 
 Long videos go in clips, one at a time: 600 seconds with a 4-second overlap for
-transcripts, 1800 seconds otherwise. Start with one clip and continue only if it
-works. If a clip fails or returns an incomplete answer, change the request (a
-smaller clip, or other settings) rather than sending the same one again. Timestamps count from the start of the video.
+transcripts (only 60 and 120 seconds have been tested on this route, so start
+smaller and grow). For a question, send the shortest clip that covers what you
+need: video costs about 100 tokens a second, and clips up to 5 minutes were
+tested. Start with one clip and continue only if it works. If a clip fails or
+returns an incomplete answer, change the request (a smaller clip, or other
+settings) rather than sending the same one again. Timestamps in transcripts
+count from the start of the video.
 
-Each call costs quota, so check the saved folder first and do not repeat a call
+Each call costs money, so check the saved folder first and do not repeat a call
 that succeeded.
 
 ## Keys
 
-Never display, log, or commit a key, and never ask the user to paste one. Gemini
-keys are in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/work-with-youtube.env`.
+Never display, log, or commit a key, and never ask the user to paste one. The
+OpenRouter key is in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/openrouter.env`.
 Do not run `claude mcp get youtube`, which prints `YOUTUBE_API_KEY`; use
 `claude mcp list`.
 

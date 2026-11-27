@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Ask Gemini about a clip of a YouTube video.
+"""Ask Gemini about a clip of a YouTube video, through OpenRouter.
 
-A question (--prompt) sends Gemini the YouTube link with the clip's range, so
-it sees and hears the clip. A transcript (--transcript) needs only the sound:
-the clip is cut from the video's kept audio track (media.py downloads each
-video once) and sent as audio, and the answer's timestamps are moved from the
-clip's start to the video's.
+Every clip is cut here from the video's kept files (media.py downloads each
+video once). A question (--prompt) sends the clip as a 360p MP4 with its sound,
+so Gemini sees and hears it. A transcript (--transcript) needs only the sound:
+the clip is cut from the kept audio track and sent as audio, and the answer's
+timestamps are moved from the clip's start to the video's.
 
-Tries GEMINI_API_KEY, then GEMINI_API_KEY_FALLBACK if the first key is rate
-limited or rejected. A rate-limited key rests until Gemini says it can be used
-again. When Gemini is overloaded or unreachable, it waits and retries with the
-same key, since every key reaches the same model. Prints the answer, or writes
-it to --output.
+Requests go to OpenRouter's Chat Completions with one key, OPENROUTER_API_KEY,
+pinned to Google AI Studio's standard endpoint: never Vertex (whose transcript
+times drifted in tests), never another provider. When the model is overloaded
+or unreachable, it waits and retries. Prints the answer, or writes it to
+--output.
 
 Every request is recorded, as one JSON line in
 ~/.claude/mcp-servers/youtube/state/gemini-requests.jsonl: the clip, the
-settings, the keys (name, label and fingerprint, never the value), each
-attempt, Gemini's finish reason and token counts as returned, its thought
+settings, the key's fingerprint (never its value), each attempt, Gemini's
+finish reason, OpenRouter's token counts and cost as returned, the thought
 summary, and where the answer went. stderr gets a line per attempt as it
 happens and a summary at the end; both are made from the record, and the
 summary carries its id.
@@ -24,7 +24,6 @@ summary carries its id.
 
 import argparse
 import base64
-import functools
 import hashlib
 import json
 import os
@@ -38,7 +37,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import NamedTuple
 
 import media
 
@@ -46,21 +44,25 @@ import media
 # Defaults for the settings a caller can choose. Without --max-output-tokens
 # the limit is the model's own maximum. gemini-4-hydrogen thinks at "high"
 # unless told otherwise; "medium" is where we start, to adjust from records.
-MODEL = "gemini-4-hydrogen"
+MODEL = "google/gemini-4-hydrogen"
 THINKING_LEVEL = "medium"
 # gemini-4-hydrogen's levels. It has no "minimal": Google's API rejects it, and
 # OpenRouter silently runs it as "low" (checked 2026-11-21).
 THINKING_LEVELS = ("low", "medium", "high", "xhigh")
+ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+# Google AI Studio's standard endpoint or nothing: no fallback to Vertex or any
+# other provider, and no endpoint that would ignore a parameter, such as the
+# transcript schema (experiments 2026-11-22-transcript-schema,
+# 2026-11-23-schema-thinking).
+PROVIDER = {"only": ["google-ai-studio"], "allow_fallbacks": False, "require_parameters": True}
+KEY_NAME = "OPENROUTER_API_KEY"
 TIMEOUT_SECONDS = 600
-# Overload spikes last minutes, so the waits are longer than Google's SDK
-# default (about 1 second, doubling to 60): 5, 10, 20, 40 seconds, plus jitter.
+# Overload spikes last minutes, so the waits are long: 5, 10, 20, 40 seconds,
+# plus jitter.
 RETRIES = 4
 FIRST_RETRY_SECONDS = 5
 MAX_RETRY_SECONDS = 60
-COOLDOWN_SECONDS = 60
-TRANSIENT_STATUSES = {0, 408, 500, 502, 503, 504}
-KEY_STATUSES = {401, 403, 429}
-KEY_NAMES = ("GEMINI_API_KEY", "GEMINI_API_KEY_FALLBACK")
+TRANSIENT_STATUSES = {0, 408, 429, 500, 502, 503, 504}
 
 TRANSCRIPT_PROMPT = (
     "TRANSCRIPT-ONLY MODE. Transcribe every audible human vocal passage containing "
@@ -138,12 +140,6 @@ TRANSCRIPT_RESPONSE_SCHEMA = {
 }
 
 
-class Key(NamedTuple):
-    name: str
-    value: str
-    label: str | None
-
-
 class GeminiError(Exception):
     """A request that ended without a complete answer; the message says why."""
 
@@ -156,22 +152,22 @@ def state_dir():
     return config_dir() / "mcp-servers/youtube/state"
 
 
-def load_keys():
-    """Return the keys in order, from the environment or the secrets file.
-    A key's optional label, NAME_LABEL, says where it came from, for records."""
-    names = [name for key in KEY_NAMES for name in (key, f"{key}_LABEL")]
-    values = {name: os.environ[name] for name in names if name in os.environ}
-    if not any(name in values for name in KEY_NAMES):
-        path = config_dir() / "secrets/work-with-youtube.env"
-        if not path.exists():
-            raise GeminiError(f"Missing Gemini credentials file: {path}")
-        for line in path.read_text(encoding="utf-8").splitlines():
-            name, _, value = line.partition("=")
-            values[name.strip()] = value.strip()
-    keys = [Key(name, values[name], values.get(f"{name}_LABEL") or None) for name in KEY_NAMES if values.get(name)]
-    if not keys:
-        raise GeminiError("Missing required Gemini credential: GEMINI_API_KEY")
-    return keys
+def key_file():
+    return config_dir() / "secrets/openrouter.env"
+
+
+def load_key():
+    """The OpenRouter key, from the environment or the secrets file."""
+    if os.environ.get(KEY_NAME):
+        return os.environ[KEY_NAME]
+    path = key_file()
+    if not path.exists():
+        raise GeminiError(f"Missing OpenRouter key file: {path}")
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name, _, value = line.partition("=")
+        if name.strip() == KEY_NAME and value.strip():
+            return value.strip()
+    raise GeminiError(f"Missing {KEY_NAME} in {path}")
 
 
 def fingerprint(value):
@@ -182,8 +178,7 @@ def fingerprint(value):
 def video_id(url):
     """The 11-character ID from a YouTube link of any usual form, or a bare ID;
     None if there is none. Anything else in the link, such as a time, is
-    dropped: Gemini given a link with a time in it lost the video and billed
-    its page as text."""
+    dropped."""
     url = url.strip()
     if re.fullmatch(r"[A-Za-z0-9_-]{11}", url):
         return url
@@ -220,41 +215,38 @@ def shift_timestamps(text, seconds):
     return json.dumps(transcript, ensure_ascii=False, indent=2)
 
 
-def video_part(url, start, end):
-    return {
-        "fileData": {"fileUri": url, "mimeType": "video/*"},
-        "videoMetadata": {"startOffset": f"{start}s", "endOffset": f"{end}s"},
-    }
+def video_part(clip):
+    """An MP4 clip with its sound; Gemini hears the sound track too."""
+    return {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + base64.b64encode(clip).decode("ascii")}}
 
 
 def audio_part(clip):
-    return {"inlineData": {"mimeType": "audio/mp3", "data": base64.b64encode(clip).decode("ascii")}}
+    return {"type": "input_audio", "input_audio": {"data": base64.b64encode(clip).decode("ascii"), "format": "mp3"}}
 
 
-def build_request(media, prompt, thinking_level=None, max_output_tokens=None):
-    # Thought summaries come back as parts marked "thought"; they are kept in
-    # the request record, to see how Gemini went about a clip.
-    config = {"thinkingConfig": {"includeThoughts": True}}
+def build_request(part, prompt, model=MODEL, thinking_level=None, max_output_tokens=None):
+    """The Chat Completions body: the media first, then the prompt. A
+    transcript's schema goes as a strict response_format, which OpenRouter
+    passes to Gemini (experiments 2026-11-22-transcript-schema)."""
+    body = {"model": model, "provider": PROVIDER}
     if thinking_level:
-        config["thinkingConfig"]["thinkingLevel"] = thinking_level.upper()
+        body["reasoning"] = {"effort": thinking_level}
     if max_output_tokens:
-        config["maxOutputTokens"] = max_output_tokens
+        body["max_tokens"] = max_output_tokens
     if prompt is None:
         prompt = TRANSCRIPT_PROMPT
-        config["responseMimeType"] = "application/json"
-        config["responseJsonSchema"] = TRANSCRIPT_RESPONSE_SCHEMA
-    return {
-        "contents": [{"role": "user", "parts": [media, {"text": prompt}]}],
-        "generationConfig": config,
-    }
+        body["response_format"] = {"type": "json_schema", "json_schema": {
+            "name": "transcript", "strict": True, "schema": TRANSCRIPT_RESPONSE_SCHEMA}}
+    body["messages"] = [{"role": "user", "content": [part, {"type": "text", "text": prompt}]}]
+    return body
 
 
-def post(key, body, model=MODEL):
+def post(key, body):
     """Send one request and return (HTTP status, decoded JSON)."""
     request = urllib.request.Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        ENDPOINT,
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": key},
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
     )
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
@@ -268,73 +260,61 @@ def post(key, body, model=MODEL):
         return 0, {"error": {"message": type(error).__name__}}
 
 
-def retry_delay(payload):
-    """Return the seconds Gemini asked us to wait, or the default."""
-    for detail in payload.get("error", {}).get("details", []):
-        match = re.fullmatch(r"([0-9.]+)s", str(detail.get("retryDelay", "")))
-        if match:
-            return float(match[1])
-    return COOLDOWN_SECONDS
-
-
 def log_to_stderr(line):
     print(line, file=sys.stderr, flush=True)
 
 
-def call_gemini(keys, body, cooldown_file, attempts, send=post, sleep=time.sleep, now=time.time, log=log_to_stderr):
-    """Return the first successful response, moving on from keys that fail or
-    are resting. Appends each attempt to attempts, and logs it."""
-    cooldowns = json.loads(cooldown_file.read_text()) if cooldown_file.exists() else {}
-    status, message = None, ""
-    for name, key, _ in keys:
-        if cooldowns.get(name, 0) > now():
-            log(f"{name} skipped: resting for {cooldowns[name] - now():.0f} more seconds")
-            continue
-        for retry in range(RETRIES + 1):
-            started = now()
-            status, payload = send(key, body)
-            message = "" if status == 200 else payload.get("error", {}).get("message", "")
-            attempts.append({"key": name, "status": status, "seconds": round(now() - started, 1)})
-            if message:
-                attempts[-1]["error"] = message
-            log(attempt_line(len(attempts), attempts[-1]))
-            if status == 200:
-                return payload
-            if status in TRANSIENT_STATUSES and retry < RETRIES:
-                sleep(min(FIRST_RETRY_SECONDS * 2**retry, MAX_RETRY_SECONDS) + random.uniform(0, 1))
-                continue
-            if status in TRANSIENT_STATUSES:
-                raise GeminiError(
-                    f"Gemini overloaded or unreachable ({status}) after {RETRIES + 1} attempts: "
-                    f"{message}; try again in a few minutes"
-                )
-            if status == 429:
-                cooldowns[name] = now() + retry_delay(payload)
-                cooldown_file.parent.mkdir(parents=True, exist_ok=True)
-                cooldown_file.write_text(json.dumps(cooldowns))
-            bad_key = status == 400 and "api key" in message.lower()
-            if status in KEY_STATUSES or bad_key:
-                break
-            raise GeminiError(f"Gemini request failed ({status}): {message}")
-    if status is None or status == 429:
-        wait = min(until for until in cooldowns.values() if until > now()) - now()
-        raise GeminiError(f"Every Gemini key is cooling down; try again in {wait:.0f} seconds")
-    raise GeminiError(f"Every Gemini key failed; last error ({status}): {message}")
+def failure(status, message):
+    """The error for a request that will not succeed if sent again unchanged."""
+    if status == 401:
+        return GeminiError(f"OpenRouter rejected the key (401): {message}; check {KEY_NAME} in {key_file()}")
+    if status == 402:
+        # Video is refused below $1.00 of balance, whatever the request costs.
+        return GeminiError(f"OpenRouter balance too low (402): {message}; top up the balance")
+    return GeminiError(f"Gemini request failed ({status}): {message}")
+
+
+def call_gemini(key, body, attempts, send=None, sleep=time.sleep, now=time.time, log=log_to_stderr):
+    """Return the first successful response. When the model is overloaded or
+    unreachable, waits longer each time and tries again. Appends each attempt
+    to attempts, and logs it. send defaults to post(), looked up at each call."""
+    send = send or post
+    for retry in range(RETRIES + 1):
+        started = now()
+        status, payload = send(key, body)
+        if status == 200 and not payload.get("choices"):
+            status = 502  # an answer with no choice: the provider failed
+        message = "" if status == 200 else str(payload.get("error", {}).get("message", ""))
+        attempts.append({"status": status, "seconds": round(now() - started, 1)})
+        if message:
+            attempts[-1]["error"] = message
+        log(attempt_line(len(attempts), attempts[-1]))
+        if status == 200:
+            return payload
+        if status not in TRANSIENT_STATUSES:
+            raise failure(status, message)
+        if retry < RETRIES:
+            sleep(min(FIRST_RETRY_SECONDS * 2**retry, MAX_RETRY_SECONDS) + random.uniform(0, 1))
+    raise GeminiError(
+        f"Gemini overloaded or unreachable ({status}) after {RETRIES + 1} attempts: "
+        f"{message}; try again in a few minutes"
+    )
 
 
 def record_response(record, response):
-    """Copy what Gemini said about its answer into the record, and return the
-    answer. Thought parts are marked "thought": true; they go to the record,
-    never into the answer."""
-    candidate = (response.get("candidates") or [{}])[0]
-    record["finish_reason"] = candidate.get("finishReason", "UNKNOWN")
-    record["usage"] = response.get("usageMetadata", {})
-    for field, name in [("modelVersion", "model_version"), ("responseId", "response_id"), ("promptFeedback", "prompt_feedback")]:
+    """Copy what OpenRouter said about the answer into the record, and return
+    the answer. The finish reason is Gemini's own (native_finish_reason, such
+    as STOP or MAX_TOKENS); the thought summary is message.reasoning."""
+    choice = response["choices"][0]
+    message = choice.get("message", {})
+    record["finish_reason"] = choice.get("native_finish_reason") or "UNKNOWN"
+    record["usage"] = response.get("usage", {})
+    for field, name in [("provider", "provider"), ("service_tier", "service_tier"), ("model", "model_version"),
+                        ("id", "response_id")]:
         if field in response:
             record[name] = response[field]
-    parts = candidate.get("content", {}).get("parts", [])
-    record["thoughts"] = "".join(part.get("text", "") for part in parts if part.get("thought"))
-    return "".join(part.get("text", "") for part in parts if not part.get("thought"))
+    record["thoughts"] = message.get("reasoning") or ""
+    return message.get("content") or ""
 
 
 def parse_arguments():
@@ -346,9 +326,9 @@ def parse_arguments():
     mode.add_argument("--transcript", action="store_true")
     mode.add_argument("--prompt")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--model", default=MODEL)
+    parser.add_argument("--model", default=MODEL, help="an OpenRouter model ID")
     parser.add_argument("--thinking-level", choices=THINKING_LEVELS, default=THINKING_LEVEL,
-                        help="which levels a model accepts differs; Gemini rejects others")
+                        help="which levels a model accepts differs")
     parser.add_argument("--max-output-tokens", type=int, help="thinking and answer together")
     parser.add_argument("--note", help="why these settings, kept in the request record")
     parser.add_argument("--caller", default="claude-code", help="who asked, kept in the request record")
@@ -384,18 +364,18 @@ def new_record(args):
 def ask(args, record):
     """Send the request, save the answer, and fill in the record; raise
     GeminiError if there is no complete answer."""
-    keys = load_keys()
-    record["keys"] = {key.name: {"label": key.label, "fingerprint": fingerprint(key.value)} for key in keys}
+    key = load_key()
+    record["key"] = {"fingerprint": fingerprint(key)}
+    video, audio = media.fetch(args.video, record.setdefault("media", {}), log=log_to_stderr)
     if args.prompt is None:
-        _, audio = media.fetch(args.video, record.setdefault("media", {}), log=log_to_stderr)
         clip = media.cut_audio(audio, args.start, args.end)
-        record["clip"] = {"bytes": len(clip)}
         part = audio_part(clip)
     else:
-        part = video_part(media.watch_url(args.video), args.start, args.end)
-    body = build_request(part, args.prompt, args.thinking_level, args.max_output_tokens)
-    send = functools.partial(post, model=record["model"])
-    response = call_gemini(keys, body, state_dir() / "gemini-cooldowns.json", record["attempts"], send=send)
+        clip = media.cut_video(video, audio, args.start, args.end)
+        part = video_part(clip)
+    record["clip"] = {"bytes": len(clip)}
+    body = build_request(part, args.prompt, args.model, args.thinking_level, args.max_output_tokens)
+    response = call_gemini(key, body, record["attempts"])
     text = record_response(record, response)
     if args.prompt is None:
         # Gemini heard only the clip; an answer that is not the expected JSON,
@@ -432,13 +412,13 @@ def save_record(record, path):
 
 
 def attempt_line(number, attempt):
-    line = f"attempt {number} with {attempt['key']}: {attempt['status']} in {attempt['seconds']:.1f}s"
+    line = f"attempt {number}: {attempt['status']} in {attempt['seconds']:.1f}s"
     return line + (f": {attempt['error'][:200]}" if "error" in attempt else "")
 
 
 def summary_line(record):
-    """One line for people: how the request ended, its settings and its token
-    counts. Gemini leaves out counts that are zero."""
+    """One line for people: how the request ended, its settings, its token
+    counts and its cost, from OpenRouter's usage."""
     line = (
         f"request {record['id']} {record['outcome']} in {record['seconds']:.1f}s; {record['model']}, "
         f"thinking {record['thinking_level'] or 'model default'}, "
@@ -446,16 +426,18 @@ def summary_line(record):
     )
     if "finish_reason" in record:
         usage = record["usage"]
-        by_kind = ", ".join(
-            f"{detail.get('modality', '?').lower()} {detail.get('tokenCount', 0)}"
-            for detail in usage.get("promptTokensDetails", [])
-        )
+        details = usage.get("prompt_tokens_details") or {}
+        by_kind = ", ".join(f"{kind} {details[f'{kind}_tokens']}" for kind in ("video", "audio")
+                            if details.get(f"{kind}_tokens"))
+        thinking = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
+        cost = usage.get("cost")
         line += (
-            f"; finish {record['finish_reason']}; tokens: input {usage.get('promptTokenCount', 0)}"
+            f"; finish {record['finish_reason']}; tokens: input {usage.get('prompt_tokens', 0)}"
             + (f" ({by_kind})" if by_kind else "")
-            + f", thinking {usage.get('thoughtsTokenCount', 0)}"
-            + f", answer {usage.get('candidatesTokenCount', 0)}"
-            + f", total {usage.get('totalTokenCount', 0)}"
+            + f", thinking {thinking}"
+            + f", answer {usage.get('completion_tokens', 0) - thinking}"
+            + f", total {usage.get('total_tokens', 0)}"
+            + (f"; cost ${cost:.4f}" if cost is not None else "")
         )
     return line
 
