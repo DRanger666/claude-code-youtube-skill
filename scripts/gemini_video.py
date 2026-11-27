@@ -74,9 +74,25 @@ TRANSCRIPT_PROMPT = (
     "fixed MM:SS.mmm format measured from the beginning of the supplied audio; for example, "
     "5 minutes 26.5 seconds must be written as 05:26.500, never as 526.5 or as "
     "elapsed seconds. The minute component must have at least two digits and may "
-    "exceed 99 for long audio. Cover the complete supplied audio. Mark unclear "
-    "words as uncertain rather than inventing them; use [inaudible] only when no "
-    "reliable wording can be recovered. Return only the specified JSON structure."
+    "exceed 99 for long audio. Cover the complete supplied audio. "
+    # The nudge and the marking below replaced "Mark unclear words as uncertain
+    # rather than inventing them; use [inaudible] only when no reliable wording
+    # can be recovered.", whose schema had only an undefined per-segment
+    # "audibility". With them, at thinking medium, every debate run marked doubt
+    # where Gemini on the web marked [unclear], and clear speech stayed unmarked
+    # (experiments 2026-11-25-transcript-marking, version v3).
+    "YouTube audio varies widely: lectures, interviews, debates, live streams, phone and video-call "
+    "recordings, songs. Some of it is harder than it first sounds: people talking over each other, "
+    "several speakers, unfamiliar accents or dialects, mixed languages, poor microphones, dropped "
+    "connections, music or noise under the speech. Whenever you notice even a hint of any of these, "
+    "reason more carefully about that stretch before you write it. "
+    "Mark doubt inside the text, word by word, by the quality of the sound itself. Where a word's sound "
+    "is faint, masked by noise or another voice, distorted, or cut off by the recording or the "
+    "connection, write your best reading in braces with a question mark, like {word?}. Where the sound "
+    "is too poor to suggest any word, write [unclear]. Where several people speak at once and no single "
+    "voice can be followed, write [crosstalk]; where one voice can still be followed, transcribe it and "
+    "mark only what cannot. Unmarked words mean their sound was clear. "
+    "Return only the specified JSON structure."
 )
 
 # Added to every question, so the answer's times can be found and moved from
@@ -115,10 +131,14 @@ TRANSCRIPT_RESPONSE_SCHEMA = {
                         "pattern": "^[a-z]{2}$",
                         "description": "The ISO 639-1 two-letter code of the segment's language, such as bn or en",
                     },
-                    "text": {"type": "string"},
-                    "audibility": {
+                    "text": {
                         "type": "string",
-                        "enum": ["clear", "uncertain", "inaudible"],
+                        "description": (
+                            "The words as heard, in the original language and script. Doubt is marked inside "
+                            "the text by the quality of the sound: {word?} where the word's sound is faint, "
+                            "masked, distorted or cut off, [unclear] where the sound suggests no word, "
+                            "[crosstalk] where overlapping voices cannot be followed. Unmarked words were clear."
+                        ),
                     },
                 },
                 "required": [
@@ -127,7 +147,6 @@ TRANSCRIPT_RESPONSE_SCHEMA = {
                     "vocal_type",
                     "language",
                     "text",
-                    "audibility",
                 ],
             },
         },

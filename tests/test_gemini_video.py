@@ -271,7 +271,7 @@ class MainTests(unittest.TestCase):
         transcript = {
             "clip_start_timestamp": "00:00.000", "clip_end_timestamp": "00:30.000",
             "segments": [{"start_timestamp": "00:01.250", "end_timestamp": "00:04.000", "vocal_type": "spoken",
-                          "language": "en", "text": "hello", "audibility": "clear"}],
+                          "language": "en", "text": "hello {world?}"}],
             "completed_through_timestamp": "00:30.000", "transcription_complete": True, "truncation_detected": False,
         }
         output = self.directory / "transcript.json"
@@ -315,6 +315,16 @@ class BuildRequestTests(unittest.TestCase):
         language = schema["properties"]["segments"]["items"]["properties"]["language"]
         self.assertEqual(language["pattern"], "^[a-z]{2}$")
         self.assertIn("ISO 639-1", language["description"])
+
+    def test_a_transcript_marks_doubt_inside_the_text_not_per_segment(self):
+        segment = gemini_video.build_request({}, None)["response_format"]["json_schema"]["schema"][
+            "properties"]["segments"]["items"]
+        self.assertNotIn("audibility", segment["properties"])
+        self.assertNotIn("audibility", segment["required"])
+        for marker in ("{word?}", "[unclear]", "[crosstalk]"):
+            self.assertIn(marker, segment["properties"]["text"]["description"])
+            self.assertIn(marker, gemini_video.TRANSCRIPT_PROMPT)
+        self.assertNotIn("[inaudible]", gemini_video.TRANSCRIPT_PROMPT)
 
     def test_unset_settings_are_left_to_the_model(self):
         request = gemini_video.build_request({}, "What is on the board?")

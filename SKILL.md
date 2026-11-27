@@ -76,6 +76,14 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
   --output "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/mcp-servers/youtube/state/VIDEO_ID/transcript-0-600.json"
 ```
 
+A transcript marks doubt inside each segment's text, by the quality of the
+sound: `{word?}` is Gemini's best reading of a faint, masked, distorted or
+cut-off word, `[unclear]` a stretch whose sound suggests no word, and
+`[crosstalk]` overlapping voices that cannot be followed. Pass the markers on to
+the user rather than dropping them. Unmarked words are not guaranteed: on hard
+audio Gemini still writes some guesses unmarked, fluent words that fit the
+context, so check what matters with the user or a second source.
+
 The first request on a video, of any kind, downloads the whole video once and
 keeps it, so it can take minutes (about 2.5 for a 78-minute video); later
 requests on that video start at once. Run a first request on a long video in the background.

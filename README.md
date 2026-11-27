@@ -113,6 +113,18 @@ kept audio track, sends it as mono MP3 (`input_audio`), and moves the answer's
 timestamps from the start of the clip to the start of the video. The schema
 goes as a strict `response_format`.
 
+Doubt is marked inside the text, word by word, by the quality of the sound:
+`{word?}`, `[unclear]` and `[crosstalk]`. This replaced a per-segment
+`audibility` label (clear, uncertain, inaudible) that the schema never defined
+and that marked a Bengali debate's crosstalk clear in most of 8 answers. The
+prompt also tells Gemini that YouTube audio is often harder than it sounds and
+to reason more carefully where it notices that. With both, at thinking
+`medium`, each of 3 debate answers marked doubt at the places Gemini on the web
+marked [unclear], and clear speech stayed unmarked; each request cost about 1.6
+times as much as before. Not solved: some guesses that fit the context are still
+written unmarked. Evidence: `2026-11-25-transcript-marking` (version v3) in the
+experiments.
+
 On 2026-11-20 the same 60-second clip took 7,202 input tokens as video and
 2,813 as audio, with transcripts that matched: video frames cost 75 tokens a
 second and the audio 30.
