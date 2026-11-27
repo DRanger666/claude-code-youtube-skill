@@ -205,6 +205,45 @@ class CutVideoTests(unittest.TestCase):
             media.duration(Path("v.mp4"), run=self.fake_run(length=b"N/A\n"))
 
 
+class CutStillsTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(media.shutil, "which", lambda name: f"/bin/{name}"))
+        self.commands = []
+
+    def fake_run(self, length=b"2731.63\n", write=True):
+        def run(command):
+            self.commands.append(command)
+            if command[0] == "/bin/ffprobe":
+                return finished(stdout=length)
+            if write:
+                Path(command[-1]).write_bytes(f"frame at {command[command.index('-ss') + 1]}".encode())
+            return finished()
+        return run
+
+    def test_a_few_stills_are_cut_as_png_in_time_order_without_duplicates(self):
+        mime, stills = media.cut_stills(Path("v.mp4"), [2532.5, 2531, 2532.5], run=self.fake_run())
+        self.assertEqual(mime, "image/png")
+        self.assertEqual(stills, [(2531, b"frame at 2531"), (2532.5, b"frame at 2532.5")])
+        self.assertIn("-ss 2531 -i v.mp4 -frames:v 1", " ".join(self.commands[1]))
+        self.assertTrue(self.commands[1][-1].endswith(".png"))
+
+    def test_more_than_ten_stills_are_cut_as_high_quality_jpeg(self):
+        mime, stills = media.cut_stills(Path("v.mp4"), list(range(11)), run=self.fake_run())
+        self.assertEqual((mime, len(stills)), ("image/jpeg", 11))
+        self.assertIn("-frames:v 1 -q:v 2", " ".join(self.commands[1]))
+        self.assertTrue(self.commands[1][-1].endswith(".jpg"))
+
+    def test_times_past_the_end_are_refused_before_cutting(self):
+        with self.assertRaisesRegex(media.MediaError,
+                                    r"^Stills at 2731.63s, 3000s are past the end of the video \(2732s\)$"):
+            media.cut_stills(Path("v.mp4"), [10, 2731.63, 3000], run=self.fake_run())
+        self.assertEqual([command[0] for command in self.commands], ["/bin/ffprobe"])
+
+    def test_a_still_that_comes_out_empty_is_reported(self):
+        with self.assertRaisesRegex(media.MediaError, r"^ffmpeg could not cut the still at 2731s: exit status 0$"):
+            media.cut_stills(Path("v.mp4"), [2731], run=self.fake_run(write=False))
+
+
 class CutAudioTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.object(media.shutil, "which", lambda name: f"/bin/{name}"))

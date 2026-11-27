@@ -55,6 +55,10 @@ INSTALL = {
 CLIP_HEIGHT = 360
 CLIP_VIDEO = ["-c:v", "libx264", "-crf", "30", "-preset", "medium"]
 CLIP_AUDIO = ["-c:a", "aac", "-ac", "1", "-b:a", AUDIO_BITRATE]
+# Stills at the kept resolution: PNG for up to this many in a request,
+# high-quality JPEG beyond. Both cost the same tokens; PNG is lossless but about
+# three times larger (experiments 2026-11-21-png-vs-jpeg).
+PNG_STILLS = 10
 
 
 class MediaError(Exception):
@@ -186,6 +190,30 @@ def cut_video(video, audio, start, end, run=run):
         if process.returncode != 0 or not output.exists():
             raise MediaError(f"ffmpeg could not cut the clip: {last_line(process)}")
         return output.read_bytes()
+
+
+def cut_stills(video, times, run=run):
+    """The frames at the given times (seconds), in time order with duplicates
+    merged, as (MIME type, [(time, image bytes)]). Times at or past the end
+    of the video are refused before anything is cut, since ffmpeg would write
+    nothing without an error (experiments 2026-11-21-stills-fetch)."""
+    length = duration(video, run)
+    late = [time for time in times if time >= length]
+    if late:
+        raise MediaError(f"Stills at {', '.join(f'{time:g}s' for time in late)} are past the end of the video "
+                         f"({length:.0f}s)")
+    times = sorted(set(times))
+    suffix, mime, quality = ("png", "image/png", []) if len(times) <= PNG_STILLS else ("jpg", "image/jpeg", ["-q:v", "2"])
+    stills = []
+    with tempfile.TemporaryDirectory() as folder:
+        for number, time in enumerate(times):
+            output = Path(folder) / f"{number}.{suffix}"
+            process = run([program("ffmpeg"), "-v", "error", "-ss", f"{time:g}", "-i", str(video),
+                           "-frames:v", "1", *quality, str(output)])
+            if process.returncode != 0 or not output.exists() or output.stat().st_size == 0:
+                raise MediaError(f"ffmpeg could not cut the still at {time:g}s: {last_line(process)}")
+            stills.append((time, output.read_bytes()))
+    return mime, stills
 
 
 def cut_audio(source, start, end, run=run):
