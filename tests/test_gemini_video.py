@@ -289,9 +289,24 @@ class MainTests(unittest.TestCase):
         self.run_main(self.answering(answer()), mode=("--prompt", "What is on the board?"))
         part, prompt = self.sent["messages"][0]["content"]
         self.assertEqual(part, {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,bXA0IGNsaXA="}})
-        self.assertEqual(prompt, {"type": "text", "text": "What is on the board?"})
+        self.assertEqual(prompt, {"type": "text", "text": f"What is on the board?\n\n{gemini_video.TIMES_NOTE}"})
         self.assertNotIn("response_format", self.sent)
-        self.assertEqual(self.record["clip"], {"bytes": 8})
+        self.assertEqual(self.record["prompt"], "What is on the board?")
+        self.assertEqual(self.record["clip"], {"bytes": 8, "times_moved": 0})
+
+    def test_a_question_answer_gets_video_times(self):
+        output = self.directory / "answer.md"
+        self.run_main(self.answering(answer("A slide at [00:12], the board at [01:05.5]; score 3:2.")), output,
+                      mode=("--prompt", "When?"), start="30")
+        self.assertEqual(output.read_text(encoding="utf-8"), "A slide at [00:42], the board at [01:35.5]; score 3:2.\n")
+        self.assertEqual(self.record["clip"]["times_moved"], 2)
+
+
+class ShiftClipTimesTests(unittest.TestCase):
+    def test_bracketed_times_move_and_nothing_else(self):
+        text = "[00:00] start, [59:59] late, [1:05] short, 12:30 bare, [12:3] odd, [00:61] no"
+        self.assertEqual(gemini_video.shift_clip_times(text, 5970),
+                         ("[99:30] start, [159:29] late, [100:35] short, 12:30 bare, [12:3] odd, [00:61] no", 3))
 
 
 class BuildRequestTests(unittest.TestCase):

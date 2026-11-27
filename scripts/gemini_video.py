@@ -79,6 +79,12 @@ TRANSCRIPT_PROMPT = (
     "reliable wording can be recovered. Return only the specified JSON structure."
 )
 
+# Added to every question, so the answer's times can be found and moved from
+# the clip's start to the video's; other numbers in a free answer, such as
+# a score or a verse, are left alone.
+TIMES_NOTE = "Write every time you give as [MM:SS] in square brackets, counted from the start of this clip."
+CLIP_TIME = re.compile(r"\[(\d{1,3}):([0-5]\d)(\.\d+)?\]")
+
 TIMESTAMP_SCHEMA = {
     "type": "string",
     "pattern": r"^[0-9]{2,}:[0-5][0-9]\.[0-9]{3}$",
@@ -213,6 +219,15 @@ def shift_timestamps(text, seconds):
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
     return json.dumps(transcript, ensure_ascii=False, indent=2)
+
+
+def shift_clip_times(text, seconds):
+    """Move the [MM:SS] times of a free answer by whole seconds, from the
+    clip's start to the video's; return the text and how many moved."""
+    def shift(match):
+        total = int(match[1]) * 60 + int(match[2]) + seconds
+        return f"[{total // 60:02d}:{total % 60:02d}{match[3] or ''}]"
+    return CLIP_TIME.subn(shift, text)
 
 
 def video_part(clip):
@@ -374,7 +389,8 @@ def ask(args, record):
         clip = media.cut_video(video, audio, args.start, args.end)
         part = video_part(clip)
     record["clip"] = {"bytes": len(clip)}
-    body = build_request(part, args.prompt, args.model, args.thinking_level, args.max_output_tokens)
+    question = None if args.prompt is None else f"{args.prompt}\n\n{TIMES_NOTE}"
+    body = build_request(part, question, args.model, args.thinking_level, args.max_output_tokens)
     response = call_gemini(key, body, record["attempts"])
     text = record_response(record, response)
     if args.prompt is None:
@@ -383,6 +399,8 @@ def ask(args, record):
         shifted = shift_timestamps(text, args.start)
         record["clip"]["timestamps_from"] = "video" if shifted else "clip"
         text = shifted or text
+    else:
+        text, record["clip"]["times_moved"] = shift_clip_times(text, args.start)
     complete = record["finish_reason"] == "STOP"
     if args.output is None:
         print(text)

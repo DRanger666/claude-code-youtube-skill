@@ -139,7 +139,10 @@ need: video costs about 100 tokens a second, and clips up to 5 minutes were
 tested. Start with one clip and continue only if it works. If a clip fails or
 returns an incomplete answer, change the request (a smaller clip, or other
 settings) rather than sending the same one again. Timestamps in transcripts
-count from the start of the video.
+count from the start of the video. So do the `[MM:SS]` times in an answer to a
+question, which Gemini is asked to use and the script moves; a time written any
+other way counts from the clip's start. Gemini's times for things seen run up
+to 1 second early.
 
 Each call costs money, so check the saved folder first and do not repeat a call
 that succeeded.
