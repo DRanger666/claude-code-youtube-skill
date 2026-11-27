@@ -49,7 +49,10 @@ Gemini is reached through [OpenRouter](https://openrouter.ai), with one key in
 OPENROUTER_API_KEY=...
 ```
 
-An `OPENROUTER_API_KEY` in the environment takes its place. Each request's
+An `OPENROUTER_API_KEY` in the environment takes its place. Earlier versions'
+`~/.claude/secrets/work-with-youtube.env` (Gemini keys) and
+`~/.claude/mcp-servers/youtube/state/gemini-cooldowns.json` are no longer read;
+delete them, or revoke the keys, when you no longer want them. Each request's
 record keeps the key's fingerprint, the first 8 hex digits of its SHA-256,
 which tells keys apart without revealing them. To find which records used a key
 you hold, compute its fingerprint the same way without printing the key, for
