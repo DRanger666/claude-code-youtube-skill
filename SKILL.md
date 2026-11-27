@@ -79,6 +79,13 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
 The first transcript of a video downloads the whole video once and keeps it, so
 it can take minutes (about 2.5 for a 78-minute video); later requests on that
 video start at once. Run a first request on a long video in the background.
+Kept videos use disk until deleted (about 4 MB a minute of video). When the
+user is done with a video, or asks, list and delete them:
+
+```sh
+python3 "${CLAUDE_SKILL_DIR}/scripts/media.py" list
+python3 "${CLAUDE_SKILL_DIR}/scripts/media.py" delete VIDEO_ID
+```
 
 A one-off question prints its answer and saves nothing:
 

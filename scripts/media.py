@@ -18,12 +18,21 @@ lock file in the store is held for the whole download. A request for a video
 that is being downloaded waits for that download and then uses its files.
 Running yt-dlp in parallel risks YouTube's bot checks, which would stop
 everything.
+
+As a command, it lists the kept videos with their sizes, or deletes one:
+
+    python3 media.py list
+    python3 media.py delete VIDEO_ID
 """
 
+import argparse
+import contextlib
 import fcntl
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -86,11 +95,9 @@ def kept_files(video):
     return (found[0][0], found[1][0]) if all(found) else None
 
 
-def fetch(video, media, run=run, log=lambda line: None):
-    """Return the video's kept (video, audio) files, downloading them first if
-    they are not kept yet. Fills in media: whether it downloaded, and the
-    yt-dlp version and any upgrade if it did. A failed download is tried once
-    more after upgrading yt-dlp, since YouTube's changes break older versions."""
+@contextlib.contextmanager
+def store_lock(log=lambda line: None):
+    """Held while the store changes: a download, or a deletion."""
     store_dir().mkdir(parents=True, exist_ok=True)
     with open(store_dir() / ".download.lock", "w") as lock:
         try:
@@ -98,6 +105,15 @@ def fetch(video, media, run=run, log=lambda line: None):
         except BlockingIOError:
             log("waiting for another download to finish")
             fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def fetch(video, media, run=run, log=lambda line: None):
+    """Return the video's kept (video, audio) files, downloading them first if
+    they are not kept yet. Fills in media: whether it downloaded, and the
+    yt-dlp version and any upgrade if it did. A failed download is tried once
+    more after upgrading yt-dlp, since YouTube's changes break older versions."""
+    with store_lock(log):
         # Checked only under the lock, so a download that finished while this
         # request waited is used, not repeated.
         files = kept_files(video)
@@ -181,3 +197,48 @@ def cut_audio(source, start, end, run=run):
     if not process.stdout:
         raise MediaError(f"The clip from {start}s is past the end of the video")
     return process.stdout
+
+
+def megabytes(size):
+    return f"{size / 1e6:.0f} MB"
+
+
+def list_kept():
+    """One line per kept video, largest first, then the total."""
+    folders = [path for path in store_dir().glob("*") if path.is_dir() and not path.name.startswith(".")]
+    sizes = {folder: {path.name: path.stat().st_size for path in folder.iterdir()} for folder in folders}
+    total = sum(sum(files.values()) for files in sizes.values())
+    lines = [f"{folder.name}  {megabytes(sum(files.values()))}  ("
+             + ", ".join(f"{name} {megabytes(size)}" for name, size in sorted(files.items())) + ")"
+             for folder, files in sorted(sizes.items(), key=lambda item: -sum(item[1].values()))]
+    count = f"{len(folders)} video{'' if len(folders) == 1 else 's'}"
+    return "\n".join(lines + [f"{count} kept, {megabytes(total)} in {store_dir()}"])
+
+
+def delete_kept(video):
+    """Delete a kept video's files; waits for a download in progress."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
+        raise MediaError(f"Not a YouTube video ID: {video}")
+    with store_lock():
+        folder = store_dir() / video
+        if not folder.is_dir():
+            raise MediaError(f"No kept files for {video}")
+        size = sum(path.stat().st_size for path in folder.iterdir())
+        shutil.rmtree(folder)
+    return f"Deleted the kept files of {video}, {megabytes(size)}"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="List the kept videos, or delete one's files.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list")
+    commands.add_parser("delete").add_argument("video", help="11-character YouTube video ID")
+    args = parser.parse_args()
+    try:
+        print(list_kept() if args.command == "list" else delete_kept(args.video))
+    except MediaError as error:
+        sys.exit(str(error))
+
+
+if __name__ == "__main__":
+    main()

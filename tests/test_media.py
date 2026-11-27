@@ -138,6 +138,36 @@ class FetchTests(StoreTest):
             media.run(["/bin/yt-dlp", "--version"])
 
 
+class KeptTests(StoreTest):
+    def test_kept_videos_are_listed_largest_first_with_a_total(self):
+        self.assertEqual(media.list_kept(), f"0 videos kept, 0 MB in {self.store}")
+        small = self.keep("aaaaaaaaaaa")
+        large = self.keep("bbbbbbbbbbb")
+        (large / "video.mp4").write_bytes(b"x" * 3_000_000)
+        (self.store / ".download.lock").touch()
+        self.assertEqual(media.list_kept().splitlines(), [
+            "bbbbbbbbbbb  3 MB  (audio.webm 0 MB, video.mp4 3 MB)",
+            "aaaaaaaaaaa  0 MB  (audio.webm 0 MB, video.mp4 0 MB)",
+            f"2 videos kept, 3 MB in {self.store}",
+        ])
+        self.assertTrue(small.exists())
+
+    def test_a_kept_video_is_deleted_whole(self):
+        self.keep("aaaaaaaaaaa")
+        kept = self.keep("bbbbbbbbbbb")
+        self.assertEqual(media.delete_kept("aaaaaaaaaaa"), "Deleted the kept files of aaaaaaaaaaa, 0 MB")
+        self.assertEqual(sorted(path.name for path in self.store.iterdir()), [".download.lock", "bbbbbbbbbbb"])
+        self.assertTrue(kept.exists())
+
+    def test_only_a_kept_video_id_can_be_deleted(self):
+        self.store.mkdir(parents=True)
+        with self.assertRaisesRegex(media.MediaError, r"^No kept files for aaaaaaaaaaa$"):
+            media.delete_kept("aaaaaaaaaaa")
+        for name in ["..", ".download.lock", "../videos", ""]:
+            with self.assertRaisesRegex(media.MediaError, "^Not a YouTube video ID"):
+                media.delete_kept(name)
+
+
 class CutVideoTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.object(media.shutil, "which", lambda name: f"/bin/{name}"))
