@@ -138,6 +138,43 @@ class FetchTests(StoreTest):
             media.run(["/bin/yt-dlp", "--version"])
 
 
+class CutVideoTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(media.shutil, "which", lambda name: f"/bin/{name}"))
+        self.commands = []
+
+    def fake_run(self, length=b"2731.63\n", returncode=0):
+        def run(command):
+            self.commands.append(command)
+            if command[0] == "/bin/ffprobe":
+                return finished(stdout=length)
+            if returncode == 0:
+                Path(command[-1]).write_bytes(b"mp4 clip")
+            return finished(returncode, stderr=b"ERROR: broken\n")
+        return run
+
+    def test_the_clip_is_cut_from_both_files_at_360p_with_mono_sound(self):
+        clip = media.cut_video(Path("v.mp4"), Path("a.webm"), 2520, 2640, run=self.fake_run())
+        self.assertEqual(clip, b"mp4 clip")
+        command = " ".join(self.commands[-1])
+        self.assertIn("-ss 2520 -t 120 -i v.mp4 -ss 2520 -t 120 -i a.webm -map 0:v:0 -map 1:a:0", command)
+        self.assertIn("-vf scale=-2:360 -c:v libx264 -crf 30", command)
+        self.assertIn(f"-c:a aac -ac 1 -b:a {media.AUDIO_BITRATE}", command)
+
+    def test_a_clip_past_the_end_is_refused_before_cutting(self):
+        with self.assertRaisesRegex(media.MediaError, r"^The clip from 2732s is past the end of the video \(2732s\)$"):
+            media.cut_video(Path("v.mp4"), Path("a.webm"), 2732, 2800, run=self.fake_run())
+        self.assertEqual([command[0] for command in self.commands], ["/bin/ffprobe"])
+
+    def test_a_failed_cut_is_reported(self):
+        with self.assertRaisesRegex(media.MediaError, r"^ffmpeg could not cut the clip: ERROR: broken$"):
+            media.cut_video(Path("v.mp4"), Path("a.webm"), 0, 60, run=self.fake_run(returncode=1))
+
+    def test_an_unreadable_length_is_reported(self):
+        with self.assertRaisesRegex(media.MediaError, r"^ffprobe could not read the length of v.mp4"):
+            media.duration(Path("v.mp4"), run=self.fake_run(length=b"N/A\n"))
+
+
 class CutAudioTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.object(media.shutil, "which", lambda name: f"/bin/{name}"))

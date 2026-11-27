@@ -38,7 +38,14 @@ NAME_TEMPLATE = "%(vcodec)s=%(format_id)s.%(ext)s"
 INSTALL = {
     "yt-dlp": "uv tool install 'yt-dlp[default]'",
     "ffmpeg": "sudo apt install ffmpeg",
+    "ffprobe": "sudo apt install ffmpeg",
 }
+# Video clips for Gemini: scaled to 360p, which it reads like 720p since it
+# reads frames at a fixed size, small enough to send inline (about 0.7 MB a
+# minute; experiments 2026-11-20-video-clips, 2026-11-21-video-openrouter).
+CLIP_HEIGHT = 360
+CLIP_VIDEO = ["-c:v", "libx264", "-crf", "30", "-preset", "medium"]
+CLIP_AUDIO = ["-c:a", "aac", "-ac", "1", "-b:a", AUDIO_BITRATE]
 
 
 class MediaError(Exception):
@@ -136,6 +143,33 @@ def download(video, media, run):
         media["upgraded"] = {"from": media["yt_dlp"], "to": new_version}
         media["yt_dlp"] = new_version
     raise MediaError(f"yt-dlp {media['yt_dlp']} could not download the video: {error}")
+
+
+def duration(path, run=run):
+    """The length of a media file in seconds."""
+    process = run([program("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)])
+    try:
+        return float(process.stdout.decode().strip())
+    except ValueError:
+        raise MediaError(f"ffprobe could not read the length of {path}: {last_line(process)}") from None
+
+
+def cut_video(video, audio, start, end, run=run):
+    """The clip from start to end, at 360p with the kept audio as its sound,
+    as MP4 bytes. A clip that starts past the end of the video is refused,
+    since ffmpeg would write an empty one without an error."""
+    length = duration(video, run)
+    if start >= length:
+        raise MediaError(f"The clip from {start}s is past the end of the video ({length:.0f}s)")
+    with tempfile.TemporaryDirectory() as folder:
+        output = Path(folder) / "clip.mp4"
+        span = ["-ss", str(start), "-t", str(end - start)]
+        process = run([program("ffmpeg"), "-v", "error", *span, "-i", str(video), *span, "-i", str(audio),
+                       "-map", "0:v:0", "-map", "1:a:0", "-vf", f"scale=-2:{CLIP_HEIGHT}", *CLIP_VIDEO, *CLIP_AUDIO,
+                       "-movflags", "+faststart", str(output)])
+        if process.returncode != 0 or not output.exists():
+            raise MediaError(f"ffmpeg could not cut the clip: {last_line(process)}")
+        return output.read_bytes()
 
 
 def cut_audio(source, start, end, run=run):
