@@ -103,11 +103,39 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
   --video-url URL --start 120 --end 180 --prompt "What is written on the board?"
 ```
 
+A clip at 360p shows motion and what happens on screen, but reads only large
+text (about 18 pixels high or more in a 720p frame). For anything that needs
+careful looking, such as a slide, code or a number on a board, ask about stills
+instead: the frames at the times you give, at the kept resolution (720p for
+most videos), each labelled with its time in the video:
+
+```sh
+python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
+  --video-url URL --stills 2531,2532 --prompt "Copy the text on the slide exactly."
+```
+
+- Gemini's times for things seen run up to 1 second early: to look at a
+  moment it timed at T, ask for stills at T and T+1.
+- Text 6 pixels high or more in a 720p frame reads whole; 5 pixels is
+  unreliable, and 4 or less is guesswork. Gemini is asked to write `?` for a
+  character it cannot read, but most misreads at 6-7 pixels are silent swaps of
+  look-alikes (5/S, 9/5, F/P, 8/B) with no `?`. For an isolated code or number
+  that matters, ask two or three times and compare; agreement still does not
+  prove a reading. Words and code in context were read right.
+- `--detail` is `high` by default; `low` saves only a few percent, for many
+  stills of large text. A still costs about 1,300 input tokens at `high`.
+- Thinking defaults to `low` for stills: higher levels cost 3-4 times as much
+  and read no better.
+- Times past the end of the video are refused, and repeated times are sent
+  once. Up to 10 stills go as PNG, more as high-quality JPEG (same tokens).
+- Each still was tested alone in a request; several in one request, with their
+  time labels, have not been checked against single ones yet.
+
 For reusable material, add `--output` with the same naming, and save only what is
 worth reusing.
 
 The defaults suit a first request: `google/gemini-4-hydrogen`, thinking level
-`medium`, and no output limit below the model's maximum. Settings exist
+`medium` (`low` for stills), and no output limit below the model's maximum. Settings exist
 so that you and the user can learn what each kind of request needs, so change
 them for a reason, tell the user what you changed and why, and put the reason
 in `--note`, which the record keeps:

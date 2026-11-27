@@ -132,9 +132,10 @@ class MainTests(unittest.TestCase):
     def run_main(self, call_gemini, output=None, extra=(), mode=("--transcript",), start="0",
                  cut_audio={"return_value": b"mp3 clip"}):
         """Run the script, with the key, the kept media and the cuts stood in
-        for; keep its stderr lines and its record."""
-        arguments = ["gemini_video.py", "--video-url", "https://youtu.be/DStYkSO4Cc0?t=30", "--start", start,
-                     "--end", "60", *mode, *extra]
+        for; keep its stderr lines and its record. start=None leaves out
+        --start and --end, as for stills."""
+        span = [] if start is None else ["--start", start, "--end", "60"]
+        arguments = ["gemini_video.py", "--video-url", "https://youtu.be/DStYkSO4Cc0?t=30", *span, *mode, *extra]
         if output:
             arguments += ["--output", str(output)]
         logged = []
@@ -149,6 +150,8 @@ class MainTests(unittest.TestCase):
                 mock.patch.object(gemini_video.media, "fetch", side_effect=fetch), \
                 mock.patch.object(gemini_video.media, "cut_audio", **cut_audio), \
                 mock.patch.object(gemini_video.media, "cut_video", return_value=b"mp4 clip"), \
+                mock.patch.object(gemini_video.media, "cut_stills",
+                                  return_value=("image/png", [(2531, b"png 1"), (2532.5, b"png 2")])), \
                 mock.patch.object(gemini_video, "call_gemini", side_effect=call_gemini), \
                 mock.patch.object(gemini_video, "log_to_stderr", logged.append), \
                 mock.patch("builtins.print"):
@@ -193,7 +196,7 @@ class MainTests(unittest.TestCase):
 
     def test_incomplete_answer_is_saved_only_as_partial(self):
         output = self.directory / "transcript-0-60.json"
-        with self.assertRaisesRegex(SystemExit, r"MAX_TOKENS\); use a smaller clip, a lower thinking level or a higher output limit$"):
+        with self.assertRaisesRegex(SystemExit, r"MAX_TOKENS\); use a smaller clip or fewer stills, a lower thinking level or a higher output limit$"):
             self.run_main(self.answering(answer(finish="MAX_TOKENS")), output)
         self.assertFalse(output.exists())
         self.assertTrue(Path(f"{output}.partial").exists())
@@ -302,6 +305,66 @@ class MainTests(unittest.TestCase):
         self.assertEqual(self.record["clip"]["times_moved"], 2)
 
 
+    def test_stills_are_sent_labelled_with_their_times_at_low_thinking(self):
+        self.run_main(self.answering(answer("The slide at [42:11] reads: X?Y")), start=None,
+                      mode=("--prompt", "What does the slide say?", "--stills", "2532.5,2531,2532.5"))
+        content = self.sent["messages"][0]["content"]
+        self.assertEqual(content[:4], [
+            {"type": "text", "text": "Still at [42:11]:"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,cG5nIDE=", "detail": "high"}},
+            {"type": "text", "text": "Still at [42:12.5]:"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,cG5nIDI=", "detail": "high"}},
+        ])
+        self.assertEqual(content[4]["text"], f"What does the slide say?\n\n{gemini_video.STILLS_NOTE}")
+        self.assertEqual(self.sent["reasoning"], {"effort": "low"})
+        record = self.record
+        self.assertEqual((record["mode"], record["thinking_level"]), ("stills", "low"))
+        self.assertEqual(record["stills"], {"asked": [2532.5, 2531.0, 2532.5], "detail": "high",
+                                            "times": [2531, 2532.5], "format": "image/png", "bytes": 10})
+        self.assertNotIn("start", record)
+        self.assertNotIn("clip", record)
+        self.assertIn("thinking low", self.logged[-1])
+
+    def test_stills_can_be_looked_at_with_low_detail_and_another_thinking_level(self):
+        self.run_main(self.answering(answer()), start=None,
+                      mode=("--prompt", "Read it", "--stills", "5", "--detail", "low", "--thinking-level", "medium"))
+        self.assertEqual(self.sent["messages"][0]["content"][1]["image_url"]["detail"], "low")
+        self.assertEqual(self.sent["reasoning"], {"effort": "medium"})
+
+    def test_a_clip_question_and_a_transcript_keep_thinking_medium(self):
+        for mode in (("--transcript",), ("--prompt", "What happens?")):
+            self.run_main(self.answering(answer()), mode=mode)
+            self.assertEqual(self.sent["reasoning"], {"effort": "medium"}, mode)
+
+
+class ParseArgumentsTests(unittest.TestCase):
+    def refused(self, *arguments):
+        argv = ["gemini_video.py", "--video-url", "DStYkSO4Cc0", *arguments]
+        with mock.patch.object(sys, "argv", argv), mock.patch("sys.stderr") as stderr, \
+                self.assertRaises(SystemExit):
+            gemini_video.parse_arguments()
+        return "".join(call.args[0] for call in stderr.write.call_args_list)
+
+    def test_wrong_combinations_are_refused_before_any_request(self):
+        for arguments, message in [
+            (("--transcript", "--stills", "5"), "--stills needs --prompt"),
+            (("--prompt", "Q", "--stills", "5", "--start", "0", "--end", "60"), "instead of --start and --end"),
+            (("--prompt", "Q", "--start", "0", "--end", "60", "--detail", "low"), "--detail is for --stills"),
+            (("--prompt", "Q"), "--start and --end are required, except with --stills"),
+            (("--prompt", "Q", "--start", "1", "--end", "0"), "Require 0 <= start < end"),
+            (("--prompt", "Q", "--stills", "5,x"), "not a list of seconds: 5,x"),
+            (("--prompt", "Q", "--stills", "-1"), "times must be 0 or more seconds"),
+            (("--prompt", "Q", "--stills", "5", "--detail", "original"), "invalid choice: 'original'"),
+        ]:
+            self.assertIn(message, self.refused(*arguments), arguments)
+
+
+class ClockTests(unittest.TestCase):
+    def test_times_read_as_minutes_and_seconds(self):
+        self.assertEqual([gemini_video.clock(t) for t in (0, 5, 2531, 2532.5, 6000.125, 59.999)],
+                         ["00:00", "00:05", "42:11", "42:12.5", "100:00.125", "00:59.999"])
+
+
 class ShiftClipTimesTests(unittest.TestCase):
     def test_bracketed_times_move_and_nothing_else(self):
         text = "[00:00] start, [59:59] late, [1:05] short, 12:30 bare, [12:3] odd, [00:61] no"
@@ -311,13 +374,13 @@ class ShiftClipTimesTests(unittest.TestCase):
 
 class BuildRequestTests(unittest.TestCase):
     def test_a_transcript_asks_for_a_two_letter_language_code(self):
-        schema = gemini_video.build_request({}, None)["response_format"]["json_schema"]["schema"]
+        schema = gemini_video.build_request([], None)["response_format"]["json_schema"]["schema"]
         language = schema["properties"]["segments"]["items"]["properties"]["language"]
         self.assertEqual(language["pattern"], "^[a-z]{2}$")
         self.assertIn("ISO 639-1", language["description"])
 
     def test_a_transcript_marks_doubt_inside_the_text_not_per_segment(self):
-        segment = gemini_video.build_request({}, None)["response_format"]["json_schema"]["schema"][
+        segment = gemini_video.build_request([], None)["response_format"]["json_schema"]["schema"][
             "properties"]["segments"]["items"]
         self.assertNotIn("audibility", segment["properties"])
         self.assertNotIn("audibility", segment["required"])
@@ -327,11 +390,11 @@ class BuildRequestTests(unittest.TestCase):
         self.assertNotIn("[inaudible]", gemini_video.TRANSCRIPT_PROMPT)
 
     def test_unset_settings_are_left_to_the_model(self):
-        request = gemini_video.build_request({}, "What is on the board?")
+        request = gemini_video.build_request([], "What is on the board?")
         self.assertEqual(sorted(request), ["messages", "model", "provider"])
 
     def test_the_media_comes_before_the_prompt(self):
-        request = gemini_video.build_request({"type": "input_audio"}, "What is said?")
+        request = gemini_video.build_request([{"type": "input_audio"}], "What is said?")
         self.assertEqual(request["messages"], [{"role": "user", "content": [
             {"type": "input_audio"}, {"type": "text", "text": "What is said?"}]}])
 

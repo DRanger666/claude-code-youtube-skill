@@ -139,6 +139,21 @@ reads frames at a fixed size. A clip costs about 101 tokens a second (75 for
 the frames, 26 for the sound). Evidence: `2026-11-20-video-clips` and
 `2026-11-21-video-openrouter` in the experiments.
 
+## Stills
+
+For text and other detail, `--stills T1,T2,...` with `--prompt` sends the frames
+at those times instead of a clip: cut from the kept 720p file with
+`ffmpeg -ss T -i video -frames:v 1`, each after a line giving its time in the
+video, with `detail: high` and thinking `low`. A clip's frames are read at a
+fixed size, so a 720p clip reads text only about 18 px high or more; a still at
+`high` reads 6 px. Times past the end are refused (ffmpeg writes nothing there
+without an error) and repeated times merged. Up to 10 stills go as PNG, more as
+JPEG at `-q:v 2`: the tokens are the same (1,300 for a 720p still), and PNG is
+lossless but three times larger. `detail: original` is not offered: twice the
+image tokens with no reliable gain. Evidence: `2026-11-21-content-types`,
+`2026-11-21-claims-audit`, `2026-11-21-png-vs-jpeg` and
+`2026-11-21-stills-fetch` in the experiments, where each still was sent alone.
+
 ## Request records
 
 Every Gemini request is recorded as one JSON line in
@@ -151,7 +166,8 @@ alike, since both run the same script. A record holds:
 - the media: whether it was downloaded or already kept, the yt-dlp version and
   any upgrade, and the kept files; and the clip: its size, and for a transcript
   whether the timestamps were moved to the video's time (not when the answer
-  was cut off)
+  was cut off), for a question how many `[MM:SS]` times were moved; or the
+  stills: the times asked and sent, the detail, the image format and size
 - the key's fingerprint and each attempt (HTTP status, time, error)
 - Gemini's finish reason (OpenRouter's `native_finish_reason`), OpenRouter's
   `usage` exactly as returned, with the cost in dollars, the provider and
