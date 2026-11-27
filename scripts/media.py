@@ -1,0 +1,149 @@
+"""A YouTube video's media, downloaded once and kept, and the pieces cut from it.
+
+Each video is downloaded whole, once, by one yt-dlp run: its video stream at
+720p (or the best below, if it has no 720p) with no sound, and its audio track.
+Both are kept in ~/.cache/work-with-youtube/videos/VIDEO_ID/ (or under
+$XDG_CACHE_HOME) until they are deleted on purpose; nothing here deletes them
+on its own. Every clip and still is cut from these files with ffmpeg.
+
+Why whole files and not sections of the video: a section downloaded from
+YouTube starts at the keyframe before its time, so its first frame is the wrong
+picture, and getting the right one took ffmpeg-specific handling; a second
+download path would need the same testing and upkeep as the first
+(experiments 2026-11-21-stills-fetch). One download per video also means one
+YouTube session per video, however many requests follow.
+
+Only one yt-dlp runs at a time, across every process that uses this store: a
+lock file in the store is held for the whole download. A request for a video
+that is being downloaded waits for that download and then uses its files.
+Running yt-dlp in parallel risks YouTube's bot checks, which would stop
+everything.
+"""
+
+import fcntl
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+TIMEOUT_SECONDS = 600
+# Mono MP3 at 32 kbps transcribed as well as the full video in a test on
+# 2026-11-20; audio costs the same 30 tokens a second at any bitrate.
+AUDIO_BITRATE = "32k"
+# The best video stream at 720p or below, without sound, and the best audio
+# track, as two files from one run. %(vcodec)s is "none" for the audio track.
+FORMATS = "bv[height<=720],ba"
+NAME_TEMPLATE = "%(vcodec)s=%(format_id)s.%(ext)s"
+INSTALL = {
+    "yt-dlp": "uv tool install 'yt-dlp[default]'",
+    "ffmpeg": "sudo apt install ffmpeg",
+}
+
+
+class MediaError(Exception):
+    """Media that could not be downloaded or cut; the message says why."""
+
+
+def store_dir():
+    return Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "work-with-youtube/videos"
+
+
+def watch_url(video):
+    return f"https://www.youtube.com/watch?v={video}"
+
+
+def run(command):
+    try:
+        return subprocess.run(command, capture_output=True, timeout=TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise MediaError(f"{Path(command[0]).name} took longer than {TIMEOUT_SECONDS} seconds") from None
+
+
+def program(name):
+    path = shutil.which(name)
+    if path is None:
+        raise MediaError(f"{name} is not installed; install it with: {INSTALL[name]}")
+    return path
+
+
+def last_line(process):
+    lines = process.stderr.decode("utf-8", "replace").strip().splitlines()
+    return lines[-1] if lines else f"exit status {process.returncode}"
+
+
+def kept_files(video):
+    """The kept (video, audio) files of a video, or None if it has none."""
+    folder = store_dir() / video
+    found = [sorted(folder.glob(f"{kind}.*")) for kind in ("video", "audio")]
+    return (found[0][0], found[1][0]) if all(found) else None
+
+
+def fetch(video, media, run=run, log=lambda line: None):
+    """Return the video's kept (video, audio) files, downloading them first if
+    they are not kept yet. Fills in media: whether it downloaded, and the
+    yt-dlp version and any upgrade if it did. A failed download is tried once
+    more after upgrading yt-dlp, since YouTube's changes break older versions."""
+    store_dir().mkdir(parents=True, exist_ok=True)
+    with open(store_dir() / ".download.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("waiting for another download to finish")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        # Checked only under the lock, so a download that finished while this
+        # request waited is used, not repeated.
+        files = kept_files(video)
+        media["downloaded"] = files is None
+        if files is None:
+            files = download(video, media, run)
+    media["files"] = {"video": str(files[0]), "audio": str(files[1])}
+    return files
+
+
+def download(video, media, run):
+    yt_dlp = program("yt-dlp")
+    version = lambda: run([yt_dlp, "--version"]).stdout.decode().strip()
+    media["yt_dlp"] = version()
+    for upgraded in (False, True):
+        # Into a folder of its own, renamed into place whole once both files
+        # are there, so a download that stops halfway never looks like a kept one.
+        folder = Path(tempfile.mkdtemp(dir=store_dir(), prefix=".download-"))
+        try:
+            process = run([yt_dlp, "--quiet", "--no-warnings", "--no-playlist", "--js-runtimes", "node",
+                           "-f", FORMATS, "-o", f"{folder}/{NAME_TEMPLATE}", watch_url(video)])
+            audio = [path for path in folder.iterdir() if path.name.startswith("none=")]
+            picture = [path for path in folder.iterdir() if not path.name.startswith(("none=", "."))]
+            if process.returncode == 0 and len(audio) == len(picture) == 1:
+                audio[0].rename(folder / f"audio{audio[0].suffix}")
+                picture[0].rename(folder / f"video{picture[0].suffix}")
+                # A folder left with only one of the two files (none is kept
+                # otherwise) is replaced; the lock is held, so nothing reads it.
+                shutil.rmtree(store_dir() / video, ignore_errors=True)
+                folder.rename(store_dir() / video)
+                return kept_files(video)
+            error = last_line(process) if process.returncode else (
+                f"expected one video and one audio file, got {sorted(path.name for path in folder.iterdir())}")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        uv = shutil.which("uv")
+        if upgraded or uv is None:
+            break
+        run([uv, "tool", "upgrade", "yt-dlp"])
+        new_version = version()
+        if new_version == media["yt_dlp"]:
+            break
+        media["upgraded"] = {"from": media["yt_dlp"], "to": new_version}
+        media["yt_dlp"] = new_version
+    raise MediaError(f"yt-dlp {media['yt_dlp']} could not download the video: {error}")
+
+
+def cut_audio(source, start, end, run=run):
+    """The clip from start to end of the audio file, as mono MP3 bytes."""
+    process = run([program("ffmpeg"), "-v", "error", "-ss", str(start), "-t", str(end - start), "-i", str(source),
+                   "-vn", "-ac", "1", "-b:a", AUDIO_BITRATE, "-f", "mp3", "pipe:1"])
+    if process.returncode != 0:
+        raise MediaError(f"ffmpeg could not cut the clip: {last_line(process)}")
+    if not process.stdout:
+        raise MediaError(f"The clip from {start}s is past the end of the video")
+    return process.stdout

@@ -76,6 +76,10 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
   --output "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/mcp-servers/youtube/state/VIDEO_ID/transcript-0-600.json"
 ```
 
+The first transcript of a video downloads the whole video once and keeps it, so
+it can take minutes (about 2.5 for a 78-minute video); later requests on that
+video start at once. Run a first request on a long video in the background.
+
 A one-off question prints its answer and saves nothing:
 
 ```sh

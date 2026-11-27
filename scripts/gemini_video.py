@@ -3,11 +3,9 @@
 
 A question (--prompt) sends Gemini the YouTube link with the clip's range, so
 it sees and hears the clip. A transcript (--transcript) needs only the sound:
-the video's audio is downloaded once with yt-dlp into
-~/.cache/work-with-youtube/audio/, the clip is cut from it with ffmpeg and sent
-as audio, and the answer's timestamps are moved from the clip's start to the
-video's. A download that fails is retried once after `uv tool upgrade yt-dlp`,
-since YouTube's changes break older versions.
+the clip is cut from the video's kept audio track (media.py downloads each
+video once) and sent as audio, and the answer's timestamps are moved from the
+clip's start to the video's.
 
 Tries GEMINI_API_KEY, then GEMINI_API_KEY_FALLBACK if the first key is rate
 limited or rejected. A rate-limited key rests until Gemini says it can be used
@@ -33,17 +31,16 @@ import os
 import random
 import re
 import secrets
-import shutil
 import signal
-import subprocess
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import NamedTuple
+
+import media
 
 
 # Defaults for the settings a caller can choose. Without --max-output-tokens
@@ -64,13 +61,6 @@ COOLDOWN_SECONDS = 60
 TRANSIENT_STATUSES = {0, 408, 500, 502, 503, 504}
 KEY_STATUSES = {401, 403, 429}
 KEY_NAMES = ("GEMINI_API_KEY", "GEMINI_API_KEY_FALLBACK")
-# Mono MP3 at 32 kbps transcribed as well as the full video in a test on
-# 2026-11-20; audio costs the same 30 tokens a second at any bitrate.
-AUDIO_BITRATE = "32k"
-INSTALL = {
-    "yt-dlp": "uv tool install 'yt-dlp[default]'",
-    "ffmpeg": "sudo apt install ffmpeg",
-}
 
 TRANSCRIPT_PROMPT = (
     "TRANSCRIPT-ONLY MODE. Transcribe every audible human vocal passage containing "
@@ -209,74 +199,6 @@ def video_id(url):
     else:
         return None
     return candidate if re.fullmatch(r"[A-Za-z0-9_-]{11}", candidate) else None
-
-
-def watch_url(video):
-    return f"https://www.youtube.com/watch?v={video}"
-
-
-def cache_dir():
-    return Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "work-with-youtube/audio"
-
-
-def run(command):
-    return subprocess.run(command, capture_output=True, timeout=TIMEOUT_SECONDS)
-
-
-def program(name):
-    path = shutil.which(name)
-    if path is None:
-        raise GeminiError(f"{name} is not installed; install it with: {INSTALL[name]}")
-    return path
-
-
-def last_line(process):
-    lines = process.stderr.decode("utf-8", "replace").strip().splitlines()
-    return lines[-1] if lines else f"exit status {process.returncode}"
-
-
-def download_audio(video, audio, run=run):
-    """Return the video's whole audio track, downloading it into the cache the
-    first time. A failed download is tried once more after upgrading yt-dlp."""
-    cached = sorted(cache_dir().glob(f"{video}.*"))
-    audio["downloaded"] = not cached
-    if cached:
-        return cached[0]
-    yt_dlp = program("yt-dlp")
-    version = lambda: run([yt_dlp, "--version"]).stdout.decode().strip()
-    audio["yt_dlp"] = version()
-    cache_dir().mkdir(parents=True, exist_ok=True)
-    for upgraded in (False, True):
-        # Into a folder of its own, then moved into place whole, so a download
-        # that stops halfway never looks like a cached one.
-        with tempfile.TemporaryDirectory(dir=cache_dir(), prefix=".download-") as folder:
-            process = run([yt_dlp, "--quiet", "--no-warnings", "--no-playlist", "--js-runtimes", "node",
-                           "-f", "bestaudio", "-o", f"{folder}/{video}.%(ext)s", watch_url(video)])
-            files = list(Path(folder).glob(f"{video}.*"))
-            if process.returncode == 0 and files:
-                return Path(shutil.move(files[0], cache_dir() / files[0].name))
-        error = last_line(process)
-        uv = shutil.which("uv")
-        if upgraded or uv is None:
-            break
-        run([uv, "tool", "upgrade", "yt-dlp"])
-        new_version = version()
-        if new_version == audio["yt_dlp"]:
-            break
-        audio["upgraded"] = {"from": audio["yt_dlp"], "to": new_version}
-        audio["yt_dlp"] = new_version
-    raise GeminiError(f"yt-dlp {audio['yt_dlp']} could not download the audio: {error}")
-
-
-def cut_audio(source, start, end, run=run):
-    """The clip from start to end of the audio file, as mono MP3 bytes."""
-    process = run([program("ffmpeg"), "-v", "error", "-ss", str(start), "-t", str(end - start), "-i", str(source),
-                   "-vn", "-ac", "1", "-b:a", AUDIO_BITRATE, "-f", "mp3", "pipe:1"])
-    if process.returncode != 0:
-        raise GeminiError(f"ffmpeg could not cut the clip: {last_line(process)}")
-    if not process.stdout:
-        raise GeminiError(f"The clip from {start}s is past the end of the video")
-    return process.stdout
 
 
 def shift_timestamps(text, seconds):
@@ -445,7 +367,7 @@ def new_record(args):
     """The request as asked; ask() adds what happened."""
     return {
         "id": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(2),
-        "video": watch_url(args.video),
+        "video": media.watch_url(args.video),
         "start": args.start,
         "end": args.end,
         "mode": "prompt" if args.prompt else "transcript",
@@ -465,14 +387,13 @@ def ask(args, record):
     keys = load_keys()
     record["keys"] = {key.name: {"label": key.label, "fingerprint": fingerprint(key.value)} for key in keys}
     if args.prompt is None:
-        audio = record["audio"] = {}
-        source = download_audio(args.video, audio)
-        clip = cut_audio(source, args.start, args.end)
-        audio.update(source=str(source), clip_bytes=len(clip))
-        media = audio_part(clip)
+        _, audio = media.fetch(args.video, record.setdefault("media", {}), log=log_to_stderr)
+        clip = media.cut_audio(audio, args.start, args.end)
+        record["clip"] = {"bytes": len(clip)}
+        part = audio_part(clip)
     else:
-        media = video_part(watch_url(args.video), args.start, args.end)
-    body = build_request(media, args.prompt, args.thinking_level, args.max_output_tokens)
+        part = video_part(media.watch_url(args.video), args.start, args.end)
+    body = build_request(part, args.prompt, args.thinking_level, args.max_output_tokens)
     send = functools.partial(post, model=record["model"])
     response = call_gemini(keys, body, state_dir() / "gemini-cooldowns.json", record["attempts"], send=send)
     text = record_response(record, response)
@@ -480,7 +401,7 @@ def ask(args, record):
         # Gemini heard only the clip; an answer that is not the expected JSON,
         # such as a cut-off one, keeps the clip's timestamps, and says so here.
         shifted = shift_timestamps(text, args.start)
-        record["audio"]["timestamps_from"] = "video" if shifted else "clip"
+        record["clip"]["timestamps_from"] = "video" if shifted else "clip"
         text = shifted or text
     complete = record["finish_reason"] == "STOP"
     if args.output is None:
@@ -552,7 +473,7 @@ def main():
     try:
         ask(args, record)
         record["outcome"] = "ok"
-    except GeminiError as error:
+    except (GeminiError, media.MediaError) as error:
         record["outcome"] = "incomplete" if "finish_reason" in record else "failed"
         record["error"] = str(error)
     record["seconds"] = round(time.time() - started, 1)
