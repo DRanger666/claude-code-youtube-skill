@@ -84,6 +84,42 @@ the user rather than dropping them. Unmarked words are not guaranteed: on hard
 audio Gemini still writes some guesses unmarked, fluent words that fit the
 context, so check what matters with the user or a second source.
 
+### Thinking level for a transcript
+
+Leave `--thinking-level` unset for the first transcript of a clip (`medium`),
+and do not go lower: at `low`, Gemini sometimes did not think at all and then
+marked no doubt. You asked Gemini because captions are missing or poor, so
+there is nothing to check its answer against, and the user may not be checking
+either. Judge the answer yourself, by what you can see:
+
+- thinking tokens near 0 in the summary line;
+- a language or script that does not fit the video's title, description or
+  channel;
+- many `{word?}` and `[unclear]` marks, or a thought summary that is unsure who
+  is speaking, which language it is, or what is said;
+- sentences that do not follow from each other, repeated segments, or times out
+  of order or past the end of the clip;
+- something out of place against your own knowledge of the subject: a name,
+  term, date or claim that does not fit. Check facts with a web search where
+  you can. Speakers can be wrong or surprising, so this flags a possible
+  mishearing; it is never a reason to rewrite the transcript.
+
+When you see such signs, tell the user which ones, and ask whether to send that
+clip again at `high`, with a rough cost (at least what the first request cost:
+thinking is billed as output). Say that `high` has not been tested on
+transcripts: it may hear better, or it may guess more from the context and mark
+less doubt. Do not resend until the user agrees. If they do, put the reason in
+`--note` and compare the two answers: where they differ, give the user both
+readings as doubtful; where they agree, that is still not proof. The video's
+title or description, or what the user has said, may be a reason to ask about
+`high` before the first request, but only as a hint, since you cannot hear the
+audio.
+
+At any level, tell the user what remains uncertain: the marked words, where two
+answers differ, and that a Gemini transcript is unverified. If one spot
+matters, you can offer it for the user to check ("at 0:42 it is X or Y; listen
+if you want to be sure") and carry on either way.
+
 The first request on a video, of any kind, downloads the whole video once and
 keeps it, so it can take minutes (about 2.5 for a 78-minute video); later
 requests on that video start at once. Run a first request on a long video in the background.
@@ -146,7 +182,8 @@ in `--note`, which the record keeps:
   `MAX_TOKENS`, look at its record: when thinking took much of the output, a
   lower level may fit; when the answer itself was long, use a smaller clip. If
   an answer misreads who is speaking or what is on screen, its thought summary
-  may show why, and a higher level may help.
+  may show why, and a higher level may help. For transcripts, see "Thinking
+  level for a transcript" above.
 - `--max-output-tokens`: leave it unset unless the user wants to cap what one
   request can cost. Google advises lowering the thinking level rather than
   setting a small limit, which cuts the answer off but still bills the

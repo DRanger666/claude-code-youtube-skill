@@ -128,6 +128,16 @@ times as much as before. Not solved: some guesses that fit the context are still
 written unmarked. Evidence: `2026-11-25-transcript-marking` (version v3) in the
 experiments.
 
+Thinking stays `medium` unless the user agrees to more. `high` and `xhigh` have
+not been tried on transcripts, and more reasoning might mean more guesses from
+the context rather than fewer. In real use Gemini is asked for a transcript
+because captions are missing or poor, so the experiments' way of judging an
+answer, against captions or another transcript, is not available. SKILL.md
+therefore has Claude judge the answer from what it can see (the thinking
+tokens, the doubt marks, the thought summary, coherence, the language, and its
+own knowledge of the subject) and ask the user before resending a clip at
+`high`.
+
 On 2026-11-20 the same 60-second clip took 7,202 input tokens as video and
 2,813 as audio, with transcripts that matched: video frames cost 75 tokens a
 second and the audio 30.
