@@ -134,9 +134,12 @@ the context rather than fewer. In real use Gemini is asked for a transcript
 because captions are missing or poor, so the experiments' way of judging an
 answer, against captions or another transcript, is not available. SKILL.md
 therefore has Claude judge the answer from what it can see (the thinking
-tokens, the doubt marks, the thought summary, coherence, the language, and its
-own knowledge of the subject) and ask the user before resending a clip at
-`high`.
+tokens, the doubt marks, the thought summary, coherence, the language, and
+whether each word could be what was said there, from its own understanding of
+the language and the subject, with web searches for names and terms) and ask
+the user before resending a clip at `high`. That last judgment is about which
+words fit, never about whether the speaker is right: speakers are often wrong
+or misleading, and a transcript keeps what they said.
 
 On 2026-11-20 the same 60-second clip took 7,202 input tokens as video and
 2,813 as audio, with transcripts that matched: video frames cost 75 tokens a

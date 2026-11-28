@@ -99,10 +99,20 @@ either. Judge the answer yourself, by what you can see:
   is speaking, which language it is, or what is said;
 - sentences that do not follow from each other, repeated segments, or times out
   of order or past the end of the clip;
-- something out of place against your own knowledge of the subject: a name,
-  term, date or claim that does not fit. Check facts with a web search where
-  you can. Speakers can be wrong or surprising, so this flags a possible
-  mishearing; it is never a reason to rewrite the transcript.
+- words that cannot be what was said at that point, judged from your own
+  understanding of the language and the subject: a word that does not exist,
+  one that breaks the sentence, a term from the wrong field, or a near miss of
+  a name the discussion is about. This is about what the words can be, not
+  whether what is said is true: speakers are often wrong, mislead on purpose,
+  or argue from claims they know to be false, and the transcript must keep
+  what they said, however wrong. Names, places, organisations and specialist
+  terms are often outside standard vocabulary, so look up the ones the video's
+  topic involves (from its title, description and the transcript) with a web
+  search: that shows a misheard name, and also an odd word that is in fact
+  right. A suspected mishearing is a sign to report, with the likely word given
+  as your inference; never change the transcript for it. This catches words
+  that do not fit; it cannot catch Gemini's fluent guesses, which fit by
+  nature.
 
 When you see such signs, tell the user which ones, and ask whether to send that
 clip again at `high`, with a rough cost (at least what the first request cost:
