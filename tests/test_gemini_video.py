@@ -353,7 +353,8 @@ class MainTests(unittest.TestCase):
         self.assertEqual((self.record["outcome"], self.record["waited_for"], self.record["answer"]),
                          ("reused", other.name, str(other)))
         self.assertEqual(self.record["attempts"], [])
-        self.assertIn("waiting for the same request, started 2026-11-30T10:00:00Z by connector", self.logged[0])
+        self.assertEqual(self.logged[0], f"answer: {other}")
+        self.assertIn("waiting for the same request, started 2026-11-30T10:00:00Z by connector", self.logged[1])
         self.assertEqual(self.answers(), [other.name, f"{other.name}.record.json"])
 
     def test_when_the_identical_request_fails_this_one_says_so_and_sends_nothing(self):

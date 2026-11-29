@@ -18,7 +18,8 @@ or unreachable, it waits and retries.
 Every answer is saved in the store (store.py), in the video's gemini/ folder,
 with its record beside it as NAME.record.json; a cut-off answer is saved as
 NAME.partial, and a failed request leaves only its record. stderr names the
-file ("answer: PATH") before anything is sent. The answer is also printed, or
+file ("answer: PATH") before anything is sent, also when the answer will come
+from an identical request. The answer is also printed, or
 copied to --output. While the request runs, NAME.running marks it; a request
 identical to one running in another process waits for that one and uses its
 answer, unless --repeat asks for a second, independent answer.
@@ -501,6 +502,7 @@ def claim(args, record):
             log_to_stderr(f"answer: {folder / name}")
             return name
     other, marker = same[0]
+    log_to_stderr(f"answer: {folder / other}")
     log_to_stderr(f"waiting for the same request, started {marker.get('started')} by {marker.get('caller')} "
                   f"({other}); --repeat would send this one too")
     while other in store.running(args.video):
