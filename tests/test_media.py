@@ -1,9 +1,11 @@
 import fcntl
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,16 +23,27 @@ class StoreTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.store = Path(directory.name) / "work-with-youtube/videos"
-        self.enterContext(mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory.name}))
+        self.root = Path(directory.name) / "store"
+        self.enterContext(mock.patch.dict(os.environ, {"YOUTUBE_STORE": str(self.root)}))
         self.enterContext(mock.patch.object(media.shutil, "which", lambda name: f"/bin/{name}"))
+        # Plenty of free disk, unless a test says otherwise.
+        self.enterContext(mock.patch.object(media.store.shutil, "disk_usage",
+                                            lambda path: SimpleNamespace(free=10**12)))
+
+    def media(self, video="DStYkSO4Cc0"):
+        return self.root / "video_data" / f"yt-{video}" / "media"
 
     def keep(self, video="DStYkSO4Cc0", names=("video.mp4", "audio.webm")):
-        folder = self.store / video
+        folder = self.media(video)
         folder.mkdir(parents=True)
         for name in names:
             (folder / name).write_bytes(b"kept")
         return folder
+
+
+DETAILS = {"id": "DStYkSO4Cc0", "title": "A talk", "channel": "A channel", "duration": 600,
+           "requested_downloads": [{"format_id": "136", "filesize": 30_000_000},
+                                   {"format_id": "251", "filesize_approx": 10_000_000}]}
 
 
 class FetchTests(StoreTest):
@@ -40,16 +53,26 @@ class FetchTests(StoreTest):
         super().setUp()
         self.commands = []
 
-    def fake_run(self, downloads, versions=("2026.10.26",), files=("avc1.4d401f=136.mp4", "none=251.webm")):
-        """downloads: per download attempt, True to succeed (writing files) or an error line."""
+    def fake_run(self, downloads, versions=("2026.10.26",), files=("avc1.4d401f=136.mp4", "none=251.webm"),
+                 details=DETAILS):
+        """downloads: per download attempt, True to succeed (writing files) or an error line. Reading the
+        details succeeds unless details is None."""
         downloads, versions = list(downloads), list(versions)
 
         def run(command):
-            self.commands.append(command[1] if command[0] != "/bin/uv" else "upgrade")
-            if command[1] == "--version":
-                return finished(stdout=(versions.pop(0) if len(versions) > 1 else versions[0]).encode() + b"\n")
             if command[0] == "/bin/uv":
+                self.commands.append("upgrade")
                 return finished()
+            if command[1] == "--version":
+                self.commands.append("--version")
+                return finished(stdout=(versions.pop(0) if len(versions) > 1 else versions[0]).encode() + b"\n")
+            if "--dump-single-json" in command:
+                self.commands.append("details")
+                self.details_command = command
+                if details is None:
+                    return finished(1, stderr=b"ERROR: Sign in to confirm\n")
+                return finished(stdout=json.dumps(details).encode())
+            self.commands.append("download")
             self.download_command = command
             outcome = downloads.pop(0)
             if outcome is True:
@@ -60,51 +83,76 @@ class FetchTests(StoreTest):
             return finished(1, stderr=f"WARNING: noise\nERROR: {outcome}\n".encode())
         return run
 
-    def fetch(self, run, log=None):
-        self.media = {}
-        return media.fetch("DStYkSO4Cc0", self.media, run=run, log=log or (lambda line: None))
+    def fetch(self, run, log=None, **options):
+        self.record = {}
+        return media.fetch("DStYkSO4Cc0", self.record, run=run, log=log or (lambda line: None), **options)
 
-    def test_one_run_downloads_the_video_and_its_audio_and_keeps_both(self):
+    def test_details_are_read_first_then_both_files_downloaded_from_them_and_kept(self):
         video, audio = self.fetch(self.fake_run([True]))
-        folder = self.store / "DStYkSO4Cc0"
+        folder = self.media()
         self.assertEqual((video, audio), (folder / "video.mp4", folder / "audio.webm"))
         self.assertEqual((video.read_bytes(), audio.read_bytes()), (b"avc1.4d401f=136.mp4", b"none=251.webm"))
-        self.assertEqual(sorted(path.name for path in self.store.iterdir()), [".download.lock", "DStYkSO4Cc0"])
-        self.assertEqual(self.media, {"downloaded": True, "yt_dlp": "2026.10.26",
-                                      "files": {"video": str(video), "audio": str(audio)}})
+        self.assertEqual(self.commands, ["--version", "details", "download"])
+        self.assertEqual(self.details_command[-1], "https://www.youtube.com/watch?v=DStYkSO4Cc0")
+        self.assertNotIn("https://www.youtube.com/watch?v=DStYkSO4Cc0", self.download_command)
+        self.assertIn("--load-info-json", self.download_command)
         self.assertEqual(self.download_command[self.download_command.index("-f") + 1], "bv[height<=720],ba")
-        self.assertEqual(self.download_command[-1], "https://www.youtube.com/watch?v=DStYkSO4Cc0")
+        self.assertEqual(self.details_command[self.details_command.index("-f") + 1], "bv[height<=720],ba")
+        self.assertEqual(self.record, {"downloaded": True, "yt_dlp": "2026.10.26",
+                                       "size": {"bytes": 40_000_000, "estimated": False},
+                                       "files": {"video": str(video), "audio": str(audio)}})
+        info = json.loads((folder.parent / "info.json").read_text())
+        self.assertEqual({key: info[key] for key in ("title", "channel", "duration")}, {
+            "title": "A talk", "channel": "A channel", "duration": 600})
+        self.assertIsInstance(info["last_used"], int)
+        self.assertEqual(sorted(path.name for path in self.root.iterdir() if not path.name.endswith(".lock")),
+                         ["settings.json", "video_data"])
 
-    def test_kept_files_are_used_without_running_anything(self):
+    def test_kept_files_are_used_without_running_anything_and_the_use_is_noted(self):
         folder = self.keep()
         self.assertEqual(self.fetch(self.fake_run([])), (folder / "video.mp4", folder / "audio.webm"))
         self.assertEqual(self.commands, [])
-        self.assertFalse(self.media["downloaded"])
+        self.assertFalse(self.record["downloaded"])
+        self.assertIn("last_used", json.loads((folder.parent / "info.json").read_text()))
 
-    def test_a_folder_with_only_one_file_is_downloaded_again(self):
-        self.keep(names=("video.mp4",))
+    def test_a_transcript_needs_only_the_kept_audio(self):
+        folder = self.keep(names=("audio.webm",))
+        self.assertEqual(self.fetch(self.fake_run([]), need_video=False), (None, folder / "audio.webm"))
+        self.assertEqual(self.record["files"], {"video": None, "audio": str(folder / "audio.webm")})
+
+    def test_a_question_on_a_video_kept_as_audio_only_downloads_both_again(self):
+        self.keep(names=("audio.webm",))
         video, audio = self.fetch(self.fake_run([True]))
         self.assertEqual(sorted(path.name for path in video.parent.iterdir()), ["audio.webm", "video.mp4"])
-        self.assertTrue(self.media["downloaded"])
+        self.assertEqual(audio.read_bytes(), b"none=251.webm")
+        self.assertTrue(self.record["downloaded"])
 
     def test_a_download_without_both_files_fails_and_leaves_nothing(self):
         with self.assertRaisesRegex(media.MediaError, r"expected one video and one audio file, got \['none=251.webm'\]"):
             self.fetch(self.fake_run([True, True], files=("none=251.webm",)))
-        self.assertEqual([path.name for path in self.store.iterdir()], [".download.lock"])
+        self.assertFalse(self.media().exists())
+        self.assertEqual([path.name for path in self.root.iterdir() if path.name.startswith(".download")], [])
 
     def test_a_failed_download_upgrades_yt_dlp_and_tries_again(self):
         video, _ = self.fetch(self.fake_run(["Sign in to confirm", True], versions=["2026.10.26", "2026.12.03"]))
         self.assertTrue(video.exists())
-        self.assertEqual(self.commands, ["--version", "--quiet", "upgrade", "--version", "--quiet"])
-        self.assertEqual(self.media["upgraded"], {"from": "2026.10.26", "to": "2026.12.03"})
-        self.assertEqual(self.media["yt_dlp"], "2026.12.03")
+        self.assertEqual(self.commands, ["--version", "details", "download", "upgrade", "--version", "details",
+                                         "download"])
+        self.assertEqual(self.record["upgraded"], {"from": "2026.10.26", "to": "2026.12.03"})
+        self.assertEqual(self.record["yt_dlp"], "2026.12.03")
+
+    def test_details_that_cannot_be_read_are_reported_after_an_upgrade(self):
+        with self.assertRaisesRegex(media.MediaError,
+                                    r"^yt-dlp 2026\.10\.26 could not download the video: ERROR: Sign in to confirm$"):
+            self.fetch(self.fake_run([], details=None))
+        self.assertEqual(self.commands, ["--version", "details", "upgrade", "--version"])
 
     def test_when_no_newer_yt_dlp_exists_the_error_is_reported(self):
         with self.assertRaisesRegex(media.MediaError,
                                     r"^yt-dlp 2026\.10\.26 could not download the video: ERROR: Video unavailable$"):
             self.fetch(self.fake_run(["Video unavailable"]))
-        self.assertEqual(self.commands, ["--version", "--quiet", "upgrade", "--version"])
-        self.assertEqual([path.name for path in self.store.iterdir()], [".download.lock"])
+        self.assertEqual(self.commands, ["--version", "details", "download", "upgrade", "--version"])
+        self.assertFalse(self.media().exists())
 
     def test_a_failure_after_upgrading_names_the_new_version(self):
         with self.assertRaisesRegex(media.MediaError, r"^yt-dlp 2026\.12\.03 could not download"):
@@ -115,10 +163,41 @@ class FetchTests(StoreTest):
                 self.assertRaisesRegex(media.MediaError, r"yt-dlp is not installed; install it with: uv tool"):
             self.fetch(self.fake_run([]))
 
+    def test_a_video_over_the_kept_media_limit_is_not_downloaded(self):
+        (self.root).mkdir(parents=True)
+        (self.root / "settings.json").write_text(json.dumps({"max_media_gb": 0.001}))
+        with self.assertRaisesRegex(media.store.StoreError, r"^Not downloaded: this video \(10 min\) would add "
+                                    r"40 MB to the 0 MB of kept media, over the 0.001 GB limit"):
+            self.fetch(self.fake_run([]))
+        self.assertEqual(self.commands, ["--version", "details"])
+        self.assertFalse(self.media().exists())
+
+    def test_the_user_may_allow_one_download_over_the_kept_media_limit(self):
+        self.root.mkdir(parents=True)
+        (self.root / "settings.json").write_text(json.dumps({"max_media_gb": 0.001}))
+        video, _ = self.fetch(self.fake_run([True]), allow_over_limit=True)
+        self.assertTrue(video.exists())
+
+    def test_a_download_that_would_leave_too_little_free_disk_is_refused_even_when_allowed(self):
+        with mock.patch.object(media.store.shutil, "disk_usage",
+                               lambda path: SimpleNamespace(free=5_030_000_000)), \
+                self.assertRaisesRegex(media.store.StoreError, r"^Not downloaded: this video \(10 min, 40 MB\) "
+                                       r"would leave 4,990 MB free on the disk, under the 5 GB minimum"):
+            self.fetch(self.fake_run([]), allow_over_limit=True)
+        self.assertEqual(self.commands, ["--version", "details"])
+
+    def test_without_sizes_from_youtube_the_size_is_estimated_high_from_the_length(self):
+        self.root.mkdir(parents=True)
+        (self.root / "settings.json").write_text(json.dumps({"max_media_gb": 0.05}))
+        details = {key: value for key, value in DETAILS.items() if key != "requested_downloads"}
+        with self.assertRaisesRegex(media.store.StoreError, r"would add about 90 MB, estimated from its length, to"):
+            self.fetch(self.fake_run([], details=details))
+        self.assertEqual(self.record["size"], {"bytes": 90_000_000, "estimated": True})
+
     def test_a_download_running_elsewhere_is_waited_for_and_then_used(self):
-        self.store.mkdir(parents=True)
+        self.root.mkdir(parents=True)
         logged, result = [], {}
-        with open(self.store / ".download.lock", "w") as other:  # another process downloading
+        with open(self.root / ".media.lock", "w") as other:  # another process downloading
             fcntl.flock(other, fcntl.LOCK_EX)
             waiting = threading.Thread(target=lambda: result.update(files=self.fetch(self.fake_run([]), logged.append)))
             waiting.start()
@@ -136,36 +215,6 @@ class FetchTests(StoreTest):
         with mock.patch.object(media.subprocess, "run", slow), \
                 self.assertRaisesRegex(media.MediaError, r"^yt-dlp took longer than 600 seconds$"):
             media.run(["/bin/yt-dlp", "--version"])
-
-
-class KeptTests(StoreTest):
-    def test_kept_videos_are_listed_largest_first_with_a_total(self):
-        self.assertEqual(media.list_kept(), f"0 videos kept, 0 MB in {self.store}")
-        small = self.keep("aaaaaaaaaaa")
-        large = self.keep("bbbbbbbbbbb")
-        (large / "video.mp4").write_bytes(b"x" * 3_000_000)
-        (self.store / ".download.lock").touch()
-        self.assertEqual(media.list_kept().splitlines(), [
-            "bbbbbbbbbbb  3 MB  (audio.webm 0 MB, video.mp4 3 MB)",
-            "aaaaaaaaaaa  0 MB  (audio.webm 0 MB, video.mp4 0 MB)",
-            f"2 videos kept, 3 MB in {self.store}",
-        ])
-        self.assertTrue(small.exists())
-
-    def test_a_kept_video_is_deleted_whole(self):
-        self.keep("aaaaaaaaaaa")
-        kept = self.keep("bbbbbbbbbbb")
-        self.assertEqual(media.delete_kept("aaaaaaaaaaa"), "Deleted the kept files of aaaaaaaaaaa, 0 MB")
-        self.assertEqual(sorted(path.name for path in self.store.iterdir()), [".download.lock", "bbbbbbbbbbb"])
-        self.assertTrue(kept.exists())
-
-    def test_only_a_kept_video_id_can_be_deleted(self):
-        self.store.mkdir(parents=True)
-        with self.assertRaisesRegex(media.MediaError, r"^No kept files for aaaaaaaaaaa$"):
-            media.delete_kept("aaaaaaaaaaa")
-        for name in ["..", ".download.lock", "../videos", ""]:
-            with self.assertRaisesRegex(media.MediaError, "^Not a YouTube video ID"):
-                media.delete_kept(name)
 
 
 class CutVideoTests(unittest.TestCase):

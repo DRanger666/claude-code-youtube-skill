@@ -11,6 +11,10 @@ what it built was later removed as more machinery than the job needed.
 
 ## Install
 
+The skill runs on Linux only: its store keeps one folder per video ID, and IDs
+that differ only by case are different videos, so it needs a case-sensitive
+file system.
+
 Gemini requests need [yt-dlp](https://github.com/yt-dlp/yt-dlp), with its
 JavaScript challenge solvers, and ffmpeg (with ffprobe); yt-dlp uses Node, which
 the YouTube server also needs, for YouTube's challenges:
@@ -77,14 +81,66 @@ experiments. When Gemini is overloaded or rate limited, the script waits and
 retries; a 402 means the balance needs topping up (OpenRouter refuses video
 below $1.00 of balance, whatever the request costs).
 
+## The store
+
+Everything worth keeping goes in one folder, `~/YouTube_store` (or
+`$YOUTUBE_STORE`), for Claude Code and the web connector alike:
+
+```text
+~/YouTube_store/
+  settings.json              max_media_gb (5), min_free_gb (5)
+  gemini-requests.jsonl      every request's record, one per line
+  video_data/yt-VIDEO_ID/
+    info.json                title, channel, length, last use
+    media/                   video.* and audio.*
+    gemini/                  every answer, NAME.record.json beside it
+```
+
+Only the media and Gemini's answers are kept: captions and video details can be
+fetched again for free, and clips and stills are cut again in a second. Every
+answer is kept, one-off questions too, since each one was paid for. An answer
+cut off is kept as `NAME.partial`; a request that failed after reaching Gemini
+keeps only its record; `NAME.running` marks a request in progress, and a second,
+identical request waits for it and uses its answer (`--repeat` sends it anyway).
+Folders are named `yt-` and the ID, which is checked to be exactly 11
+characters of `A-Z a-z 0-9 _ -` before any path is made from it; the prefix
+keeps a name from starting with `-`, and IDs go after `--` on command lines.
+
+`scripts/store.py` lists, shows, reads and deletes:
+
+```sh
+python3 scripts/store.py list
+python3 scripts/store.py show -- VIDEO_ID
+python3 scripts/store.py read -- VIDEO_ID NAME
+python3 scripts/store.py delete [--video-only] -- VIDEO_ID
+python3 scripts/store.py delete-answer -- VIDEO_ID NAME
+```
+
+Nothing is deleted on its own. Deleting a video removes its media and keeps its
+answers; `--video-only` keeps the audio too, which is enough for transcripts.
+An answer is deleted only on request. Media are not deleted while a request on
+the video is running.
+
+Disk is guarded before a download, with the size YouTube gives for the chosen
+streams (it matched the files to the byte in a test), or, if it gives none, an
+estimate from the length at 9 MB a minute (the highest rate seen: kept videos
+ran from 2.4 to 8.6 MB a minute). If the kept media would pass `max_media_gb`,
+the download does not start, and the error lists the kept videos least recently
+used first, with their sizes and what deleting only the video stream would
+free, marking any used in the last 24 hours and leaving out the requested video
+and any with a request running. The caller asks the user; with the user's
+agreement, `--allow-over-media-limit` allows that one download. The disk is
+never left with less than `min_free_gb` free.
+
 ## Media: each video downloaded once, whole
 
-`scripts/media.py` downloads a video the first time a request needs it, in one
-yt-dlp run: its video stream at 720p (the best below if it has no 720p), without
-sound, and its audio track. Both are kept in
-`~/.cache/work-with-youtube/videos/VIDEO_ID/` (or under `$XDG_CACHE_HOME`) as
-`video.*` and `audio.*`, and every clip is cut from them locally with ffmpeg.
-Nothing deletes them on its own.
+`scripts/media.py` downloads a video the first time a request needs it: its
+video stream at 720p (the best below if it has no 720p), without sound, and its
+audio track, kept in the store as `video.*` and `audio.*`. Every clip is cut
+from them locally with ffmpeg. The download is two yt-dlp runs on one reading
+of YouTube's page: `--dump-single-json` reads the details, with the chosen
+streams and their sizes, and `--load-info-json` downloads from them, so the
+size can be checked in between without asking YouTube twice.
 
 This is deliberate. YouTube can serve sections of a video, but a section starts
 at the keyframe before its time (up to 5 seconds earlier in a test), so its
@@ -106,8 +162,8 @@ YouTube's changes break older versions of yt-dlp, so when a download fails the
 script runs `uv tool upgrade yt-dlp` once and tries again; the request's record
 notes the upgrade.
 
-Audio kept by earlier versions in `~/.cache/work-with-youtube/audio/` is no
-longer used and can be deleted.
+Media kept by earlier versions in `~/.cache/work-with-youtube/` are no longer
+used; they can be moved into the store or deleted.
 
 ## Transcripts
 
@@ -172,15 +228,18 @@ image tokens with no reliable gain. Evidence: `2026-11-21-content-types`,
 
 ## Request records
 
-Every Gemini request is recorded as one JSON line in
-`~/.claude/mcp-servers/youtube/state/gemini-requests.jsonl` (mode `0600`), by
+Every Gemini request is recorded as one JSON line in the store's
+`gemini-requests.jsonl` (mode `0600`), and a request that reached Gemini also
+has its record beside its answer as `NAME.record.json`. Records are written by
 Claude Code and by the [web connector](https://github.com/DRanger666/claude-web-youtube-connector)
 alike, since both run the same script. A record holds:
 
-- the clip, the prompt, the model and settings, who asked (`claude-code` or the
+- the clip, the prompt, a SHA-256 of the prompt (and schema) exactly as sent,
+  for a transcript the prompt's version (`v3`), the model and settings, who asked (`claude-code` or the
   connector), and the caller's note on why it chose those settings
 - the media: whether it was downloaded or already kept, the yt-dlp version and
-  any upgrade, and the kept files; and the clip: its size, and for a transcript
+  any upgrade, the download's size (and whether it was estimated), and the kept
+  files; and the clip: its size, and for a transcript
   whether the timestamps were moved to the video's time (not when the answer
   was cut off), for a question how many `[MM:SS]` times were moved; or the
   stills: the times asked and sent, the detail, the image format and size
@@ -188,21 +247,22 @@ alike, since both run the same script. A record holds:
 - Gemini's finish reason (OpenRouter's `native_finish_reason`), OpenRouter's
   `usage` exactly as returned, with the cost in dollars, the provider and
   service tier that served it, and the thought summary (`message.reasoning`)
-- the path of the saved answer, or the error
+- the path of the saved answer (and of any `--output` copy), or the error;
+  for a request that waited for an identical one, which one it waited for
 
 The thought summary is Google's summary of the model's reasoning, not the
 reasoning itself, which the API does not return; the thinking tokens are billed
 in full all the same. For example, the tokens and cost of the last ten requests:
 
 ```sh
-tail -n 10 ~/.claude/mcp-servers/youtube/state/gemini-requests.jsonl \
+tail -n 10 ~/YouTube_store/gemini-requests.jsonl \
   | jq -c '{id, outcome, finish_reason, usage: .usage | {prompt_tokens, completion_tokens, cost}}'
 ```
 
 ## Development
 
 ```sh
-python3 -m unittest discover -s tests
+python3 -I -m unittest discover -s tests
 ```
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md).

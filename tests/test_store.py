@@ -1,0 +1,236 @@
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import store
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+DASH = "-abcdefghij"  # a real ID can start with "-"
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name) / "store"
+        self.enterContext(mock.patch.dict(os.environ, {"YOUTUBE_STORE": str(self.root)}))
+        self.enterContext(mock.patch.object(store.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12)))
+
+    def keep(self, video, sizes={"video.mp4": 3_000_000, "audio.webm": 1_000_000}, **info):
+        media = store.media_folder(video)
+        media.mkdir(parents=True)
+        for name, size in sizes.items():
+            (media / name).write_bytes(b"x" * size)
+        if info:
+            store.update_info(video, **info)
+        return media
+
+    def answer(self, video, name, outcome="ok", text="the answer\n", **record):
+        folder = store.gemini_folder(video)
+        folder.mkdir(parents=True, exist_ok=True)
+        if outcome == "ok":
+            (folder / name).write_text(text)
+        elif outcome == "incomplete":
+            (folder / f"{name}.partial").write_text(text)
+        store.write_json(folder / f"{name}{store.RECORD}", {"id": "20261130T101500Z-ab12", "mode": "transcript",
+                                                             "start": 0, "end": 60, "model": "google/gemini-4-hydrogen",
+                                                             "thinking_level": "medium", "outcome": outcome,
+                                                             "usage": {"cost": 0.0123}, **record})
+
+    def run_command(self, *arguments):
+        """The script as a command; returns (exit code, stdout, stderr)."""
+        process = subprocess.run([sys.executable, "-I", str(SCRIPTS / "store.py"), *arguments], capture_output=True,
+                                 text=True, env={**os.environ, "YOUTUBE_STORE": str(self.root)})
+        return process.returncode, process.stdout, process.stderr
+
+
+class IdTests(StoreTest):
+    def test_folders_are_named_by_id_with_a_prefix(self):
+        self.assertEqual(store.folder(DASH), self.root / "video_data" / f"yt-{DASH}")
+
+    def test_anything_but_an_eleven_character_id_is_refused_before_a_path_is_made(self):
+        for bad in ["..", "../../etc/x", "abc", "abcdefghijkl", "abcdefghij/", "abcdefghi.j", "", None]:
+            with self.assertRaisesRegex(store.StoreError, "^Not a YouTube video ID"):
+                store.folder(bad)
+
+    def test_ids_come_from_usual_links_or_a_bare_id(self):
+        for text in ["DStYkSO4Cc0", "https://youtu.be/DStYkSO4Cc0?t=30", "youtube.com/watch?v=DStYkSO4Cc0&t=9",
+                     "https://www.youtube.com/shorts/DStYkSO4Cc0"]:
+            self.assertEqual(store.video_id(text), "DStYkSO4Cc0")
+        self.assertIsNone(store.video_id("https://example.com/watch?v=DStYkSO4Cc0"))
+
+
+class SettingsTests(StoreTest):
+    def test_the_defaults_are_written_for_the_user_to_change(self):
+        self.assertEqual(store.settings(), {"max_media_gb": 5, "min_free_gb": 5})
+        self.assertEqual(json.loads((self.root / "settings.json").read_text()), {"max_media_gb": 5, "min_free_gb": 5})
+
+    def test_a_changed_value_is_used(self):
+        self.root.mkdir(parents=True)
+        (self.root / "settings.json").write_text('{"max_media_gb": 20}')
+        self.assertEqual(store.settings(), {"max_media_gb": 20, "min_free_gb": 5})
+
+
+class SpaceTests(StoreTest):
+    def limit(self, gigabytes):
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "settings.json").write_text(json.dumps({"max_media_gb": gigabytes}))
+
+    def test_a_video_within_the_limits_passes(self):
+        self.keep("aaaaaaaaaaa")
+        store.check_space("DStYkSO4Cc0", 40e6, 600)
+
+    def test_over_the_limit_the_kept_videos_are_offered_least_recently_used_first(self):
+        now = time.time()
+        self.keep("aaaaaaaaaaa", title="Old talk", last_used=int(now - 10 * 86400))
+        self.keep("bbbbbbbbbbb", title="Today's talk", last_used=int(now - 3600))
+        self.keep("ccccccccccc", title="Busy talk", last_used=int(now - 20 * 86400))
+        self.keep("DStYkSO4Cc0", {"audio.webm": 1_000_000}, title="The requested one")
+        store.gemini_folder("ccccccccccc").mkdir(parents=True)
+        store.write_json(store.gemini_folder("ccccccccccc") / "q.md.running", {"pid": os.getpid()})
+        self.limit(0.01)
+        with self.assertRaises(store.StoreError) as raised:
+            store.check_space("DStYkSO4Cc0", 120e6, 1800)
+        lines = str(raised.exception).splitlines()
+        self.assertEqual(lines[0], "Not downloaded: this video (30 min) would add 120 MB to the 12 MB of kept "
+                                   f"media, over the 0.01 GB limit in {self.root / 'settings.json'}.")
+        self.assertEqual(lines[1], "Kept videos, least recently used first (left out: 1 with a request running):")
+        self.assertRegex(lines[2], r"^  aaaaaaaaaaa  'Old talk'  last used \S+ \S+; 4 MB \(audio 1 MB, video 3 MB\); "
+                                   r"deleting only the video stream frees 3 MB$")
+        self.assertRegex(lines[3], r"^  bbbbbbbbbbb  \"Today's talk\"  last used \S+ \S+ RECENTLY USED; ")
+        self.assertEqual(len(lines), 5)
+        self.assertIn("only if the user agrees", lines[4])
+
+    def test_the_user_may_allow_a_download_over_the_kept_media_limit(self):
+        self.keep("aaaaaaaaaaa")
+        self.limit(0.001)
+        store.check_space("DStYkSO4Cc0", 40e6, 600, allow_over_limit=True)
+
+    def test_free_disk_space_is_never_passed(self):
+        with mock.patch.object(store.shutil, "disk_usage", lambda path: SimpleNamespace(free=6_000_000_000)), \
+                self.assertRaisesRegex(store.StoreError, r"^Not downloaded: this video \(200 min, about 1,800 MB, "
+                                       r"estimated from its length\) would leave 4,200 MB free on the disk, under "
+                                       r"the 5 GB "):
+            store.check_space("DStYkSO4Cc0", store.length_estimate(12000), 12000, estimated=True,
+                              allow_over_limit=True)
+
+
+class ListingTests(StoreTest):
+    def test_one_video_shows_its_media_and_every_answer_with_its_settings(self):
+        self.keep("DStYkSO4Cc0", title="A talk", channel="A channel", duration=600, last_used=int(time.time()))
+        self.answer("DStYkSO4Cc0", "transcript_0-60s_20261130T101500Z-ab12.json", prompt_sha256="new",
+                    prompt_version="v3")
+        self.answer("DStYkSO4Cc0", "transcript_60-120s_20261129T101500Z-cd34.json", prompt_sha256="old",
+                    prompt_version="v2")
+        self.answer("DStYkSO4Cc0", "question_0-60s_x.md", outcome="incomplete", mode="prompt", prompt="Who speaks?")
+        self.answer("DStYkSO4Cc0", "stills_5-6s_y.md", outcome="failed", mode="stills", stills={"asked": [5, 6]},
+                    error="Gemini overloaded")
+        lines = store.show("DStYkSO4Cc0", current_prompt="new").splitlines()
+        self.assertEqual(lines[0], "DStYkSO4Cc0  'A talk'  by A channel, 10 min")
+        self.assertRegex(lines[2], r"^Media: 4 MB \(audio 1 MB, video 3 MB\); last used \d{4}-")
+        self.assertEqual(lines[4], "Answers (4):")
+        self.assertIn("question_0-60s_x.md  [partial]  prompt 0-60s;", lines[5])
+        self.assertIn("prompt: Who speaks?", lines[5])
+        self.assertIn("stills_5-6s_y.md  [failed]  stills at 5s, 6s;", lines[6])
+        self.assertIn("error: Gemini overloaded", lines[6])
+        self.assertIn("transcript_0-60s_20261130T101500Z-ab12.json  [ok]  transcript 0-60s; "
+                      "google/gemini-4-hydrogen; thinking medium; made 20261130; $0.0123; current prompt", lines[7])
+        self.assertIn("OLDER prompt (v2)", lines[8])
+
+    def test_a_running_request_shows_as_running_and_a_dead_ones_marker_does_not(self):
+        folder = store.gemini_folder("DStYkSO4Cc0")
+        folder.mkdir(parents=True)
+        store.write_json(folder / "live.md.running", {"pid": os.getpid()})
+        store.write_json(folder / "dead.md.running", {"pid": 2**22 + 12345})
+        self.assertEqual(list(store.running("DStYkSO4Cc0")), ["live.md"])
+        self.assertEqual([(name, state) for name, _, state in store.answers("DStYkSO4Cc0")],
+                         [("dead.md", "no record"), ("live.md", "running")])
+
+    def test_all_videos_most_recently_used_first_with_the_total(self):
+        self.assertEqual(store.list_videos(), f"0 videos; kept media 0 MB of the 5 GB limit, in {self.root}")
+        self.keep("aaaaaaaaaaa", title="Old", last_used=100)
+        self.keep(DASH, {"audio.webm": 2_000_000}, title="New", last_used=200)
+        self.answer(DASH, "a.json")
+        lines = store.list_videos().splitlines()
+        self.assertTrue(lines[0].startswith(f"{DASH}  'New'; 1 answer; media 2 MB (audio 2 MB); last used"))
+        self.assertTrue(lines[1].startswith("aaaaaaaaaaa  'Old'; 0 answers; media 4 MB"))
+        self.assertEqual(lines[2], f"2 videos; kept media 6 MB of the 5 GB limit, in {self.root}")
+
+
+class DeleteTests(StoreTest):
+    def test_deleting_a_video_removes_its_media_and_keeps_its_answers(self):
+        self.keep("aaaaaaaaaaa")
+        self.answer("aaaaaaaaaaa", "a.json")
+        self.assertEqual(store.delete_media("aaaaaaaaaaa"), "Deleted the media of aaaaaaaaaaa, 4 MB; its answers are kept")
+        self.assertFalse(store.media_folder("aaaaaaaaaaa").exists())
+        self.assertTrue((store.gemini_folder("aaaaaaaaaaa") / "a.json").exists())
+
+    def test_the_video_stream_alone_can_be_deleted_keeping_the_audio(self):
+        media = self.keep("aaaaaaaaaaa")
+        self.assertEqual(store.delete_media("aaaaaaaaaaa", video_only=True),
+                         "Deleted the video stream of aaaaaaaaaaa, 3 MB; its audio and answers are kept")
+        self.assertEqual([path.name for path in media.iterdir()], ["audio.webm"])
+        with self.assertRaisesRegex(store.StoreError, "^No kept video stream for aaaaaaaaaaa$"):
+            store.delete_media("aaaaaaaaaaa", video_only=True)
+
+    def test_media_are_not_deleted_while_a_request_on_the_video_runs(self):
+        self.keep("aaaaaaaaaaa")
+        store.gemini_folder("aaaaaaaaaaa").mkdir(parents=True)
+        store.write_json(store.gemini_folder("aaaaaaaaaaa") / "q.md.running", {"pid": os.getpid()})
+        with self.assertRaisesRegex(store.StoreError, "is running"):
+            store.delete_media("aaaaaaaaaaa")
+        self.assertTrue(store.media_folder("aaaaaaaaaaa").exists())
+
+    def test_an_answer_is_deleted_with_its_record_only_when_asked(self):
+        self.answer("aaaaaaaaaaa", "a.json")
+        self.answer("aaaaaaaaaaa", "b.json")
+        self.assertEqual(store.delete_answer("aaaaaaaaaaa", "a.json"), "Deleted the answer a.json of aaaaaaaaaaa")
+        self.assertEqual(sorted(path.name for path in store.gemini_folder("aaaaaaaaaaa").iterdir()),
+                         ["b.json", "b.json.record.json"])
+        with self.assertRaisesRegex(store.StoreError, "^No answer a.json for aaaaaaaaaaa"):
+            store.delete_answer("aaaaaaaaaaa", "a.json")
+
+    def test_names_outside_the_videos_answers_are_refused(self):
+        self.answer("aaaaaaaaaaa", "a.json")
+        for name in ["../info.json", "../../../settings.json", ".a.json.tmp", ""]:
+            with self.assertRaisesRegex(store.StoreError, "^Not an answer name"):
+                store.read("aaaaaaaaaaa", name)
+
+
+class CommandTests(StoreTest):
+    def test_an_id_starting_with_a_dash_works_after_double_dash(self):
+        self.keep(DASH)
+        self.answer(DASH, "a.json", text="hello\n")
+        self.assertEqual(self.run_command("read", "--", DASH, "a.json"), (0, "hello\n", ""))
+        code, out, _ = self.run_command("show", "--", DASH)
+        self.assertEqual(code, 0)
+        self.assertIn("a.json  [ok]", out)
+        self.assertEqual(self.run_command("delete", "--video-only", "--", DASH)[:2],
+                         (0, f"Deleted the video stream of {DASH}, 3 MB; its audio and answers are kept\n"))
+        self.assertEqual(self.run_command("delete", "--", f"https://youtu.be/{DASH}")[:2],
+                         (0, f"Deleted the media of {DASH}, 1 MB; its answers are kept\n"))
+
+    def test_errors_go_to_stderr_with_a_failing_exit(self):
+        code, out, err = self.run_command("delete", "--", "aaaaaaaaaaa")
+        self.assertEqual((code, out, err), (1, "", "No kept media for aaaaaaaaaaa\n"))
+        self.assertEqual(self.run_command("show", "--", "no-video")[2], "Not a YouTube video link or ID: no-video\n")
+
+    def test_show_marks_transcripts_against_the_current_prompt(self):
+        import gemini_video
+        self.answer("aaaaaaaaaaa", "t.json", prompt_sha256=gemini_video.transcript_prompt_hash())
+        self.assertIn("current prompt", self.run_command("show", "--", "aaaaaaaaaaa")[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

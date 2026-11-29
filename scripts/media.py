@@ -1,10 +1,19 @@
 """A YouTube video's media, downloaded once and kept, and the pieces cut from it.
 
-Each video is downloaded whole, once, by one yt-dlp run: its video stream at
-720p (or the best below, if it has no 720p) with no sound, and its audio track.
-Both are kept in ~/.cache/work-with-youtube/videos/VIDEO_ID/ (or under
-$XDG_CACHE_HOME) until they are deleted on purpose; nothing here deletes them
-on its own. Every clip and still is cut from these files with ffmpeg.
+Each video is downloaded whole, once: its video stream at 720p (or the best
+below, if it has no 720p) with no sound, and its audio track. Both are kept in
+the store (store.py), in video_data/yt-VIDEO_ID/media/, until they are deleted
+on purpose; nothing here deletes them on its own. Every clip and still is cut
+from these files with ffmpeg.
+
+A download is two yt-dlp runs on one reading of YouTube's page: the first
+reads the video's details (title, channel, length, and the chosen streams with
+their sizes) without downloading; the second downloads from those details
+(--load-info-json), without reading the page again. In between, the size is
+checked against the store's disk limits, so a video that would break one is
+never downloaded. The sizes YouTube gave matched the downloaded files to the
+byte on 2026-11-30; for a stream it gives no size for, the size is estimated
+from the length (store.length_estimate).
 
 Why whole files and not sections of the video: a section downloaded from
 YouTube starts at the keyframe before its time, so its first frame is the wrong
@@ -13,28 +22,20 @@ download path would need the same testing and upkeep as the first
 (experiments 2026-11-21-stills-fetch). One download per video also means one
 YouTube session per video, however many requests follow.
 
-Only one yt-dlp runs at a time, across every process that uses this store: a
+Only one yt-dlp runs at a time, across every process that uses the store: a
 lock file in the store is held for the whole download. A request for a video
 that is being downloaded waits for that download and then uses its files.
 Running yt-dlp in parallel risks YouTube's bot checks, which would stop
-everything.
-
-As a command, it lists the kept videos with their sizes, or deletes one:
-
-    python3 media.py list
-    python3 media.py delete VIDEO_ID
+everything. Listing and deleting kept media is store.py's.
 """
 
-import argparse
-import contextlib
-import fcntl
-import os
-import re
+import json
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
+
+import store
 
 TIMEOUT_SECONDS = 600
 # Mono MP3 at 32 kbps transcribed as well as the full video in a test on
@@ -61,12 +62,8 @@ CLIP_AUDIO = ["-c:a", "aac", "-ac", "1", "-b:a", AUDIO_BITRATE]
 PNG_STILLS = 10
 
 
-class MediaError(Exception):
+class MediaError(store.StoreError):
     """Media that could not be downloaded or cut; the message says why."""
-
-
-def store_dir():
-    return Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "work-with-youtube/videos"
 
 
 def watch_url(video):
@@ -92,67 +89,76 @@ def last_line(process):
     return lines[-1] if lines else f"exit status {process.returncode}"
 
 
-def kept_files(video):
-    """The kept (video, audio) files of a video, or None if it has none."""
-    folder = store_dir() / video
-    found = [sorted(folder.glob(f"{kind}.*")) for kind in ("video", "audio")]
-    return (found[0][0], found[1][0]) if all(found) else None
-
-
-@contextlib.contextmanager
-def store_lock(log=lambda line: None):
-    """Held while the store changes: a download, or a deletion."""
-    store_dir().mkdir(parents=True, exist_ok=True)
-    with open(store_dir() / ".download.lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            log("waiting for another download to finish")
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
-
-def fetch(video, media, run=run, log=lambda line: None):
+def fetch(video, media, need_video=True, allow_over_limit=False, run=run, log=lambda line: None):
     """Return the video's kept (video, audio) files, downloading them first if
-    they are not kept yet. Fills in media: whether it downloaded, and the
-    yt-dlp version and any upgrade if it did. A failed download is tried once
-    more after upgrading yt-dlp, since YouTube's changes break older versions."""
-    with store_lock(log):
+    what the request needs is not kept: the audio for a transcript, both
+    otherwise (a video whose stream was deleted to save space keeps its
+    audio). The video file is None when only the audio is kept and needed.
+    Fills in media: whether it downloaded, and the yt-dlp version and any
+    upgrade if it did. A failed download is tried once more after upgrading
+    yt-dlp, since YouTube's changes break older versions. Raises
+    store.StoreError, before downloading, when the video would break a disk
+    limit; allow_over_limit passes the kept-media limit, never the free-space one."""
+    with store.media_lock(log):
         # Checked only under the lock, so a download that finished while this
         # request waited is used, not repeated.
-        files = kept_files(video)
-        media["downloaded"] = files is None
-        if files is None:
-            files = download(video, media, run)
-    media["files"] = {"video": str(files[0]), "audio": str(files[1])}
-    return files
+        picture, audio = store.kept_media(video)
+        media["downloaded"] = audio is None or (need_video and picture is None)
+        if media["downloaded"]:
+            picture, audio = download(video, media, allow_over_limit, run)
+        store.mark_used(video)
+    media["files"] = {"video": str(picture) if picture else None, "audio": str(audio)}
+    return picture, audio
 
 
-def download(video, media, run):
+def download(video, media, allow_over_limit, run):
     yt_dlp = program("yt-dlp")
     version = lambda: run([yt_dlp, "--version"]).stdout.decode().strip()
     media["yt_dlp"] = version()
+    common = ["--quiet", "--no-warnings", "--no-playlist", "--js-runtimes", "node"]
+    store.root().mkdir(parents=True, exist_ok=True)
     for upgraded in (False, True):
         # Into a folder of its own, renamed into place whole once both files
         # are there, so a download that stops halfway never looks like a kept one.
-        folder = Path(tempfile.mkdtemp(dir=store_dir(), prefix=".download-"))
+        work = Path(tempfile.mkdtemp(dir=store.root(), prefix=".download-"))
         try:
-            process = run([yt_dlp, "--quiet", "--no-warnings", "--no-playlist", "--js-runtimes", "node",
-                           "-f", FORMATS, "-o", f"{folder}/{NAME_TEMPLATE}", watch_url(video)])
-            audio = [path for path in folder.iterdir() if path.name.startswith("none=")]
-            picture = [path for path in folder.iterdir() if not path.name.startswith(("none=", "."))]
-            if process.returncode == 0 and len(audio) == len(picture) == 1:
-                audio[0].rename(folder / f"audio{audio[0].suffix}")
-                picture[0].rename(folder / f"video{picture[0].suffix}")
-                # A folder left with only one of the two files (none is kept
-                # otherwise) is replaced; the lock is held, so nothing reads it.
-                shutil.rmtree(store_dir() / video, ignore_errors=True)
-                folder.rename(store_dir() / video)
-                return kept_files(video)
-            error = last_line(process) if process.returncode else (
-                f"expected one video and one audio file, got {sorted(path.name for path in folder.iterdir())}")
+            process = run([yt_dlp, *common, "-f", FORMATS, "--dump-single-json", watch_url(video)])
+            details = None
+            if process.returncode == 0:
+                try:
+                    details = json.loads(process.stdout)
+                except ValueError:
+                    pass
+            if details is None:
+                error = last_line(process) if process.returncode else "yt-dlp gave no details of the video"
+            else:
+                seconds = float(details.get("duration") or 0)
+                size, estimated = download_size(details, seconds)
+                media["size"] = {"bytes": int(size), "estimated": estimated}
+                store.check_space(video, size, seconds, estimated, allow_over_limit)
+                (work / "details.json").write_bytes(process.stdout)
+                files = work / "media"
+                files.mkdir()
+                process = run([yt_dlp, *common, "--load-info-json", str(work / "details.json"),
+                               "-f", FORMATS, "-o", f"{files}/{NAME_TEMPLATE}"])
+                audio = [path for path in files.iterdir() if path.name.startswith("none=")]
+                picture = [path for path in files.iterdir() if not path.name.startswith(("none=", "."))]
+                if process.returncode == 0 and len(audio) == len(picture) == 1:
+                    audio[0].rename(files / f"audio{audio[0].suffix}")
+                    picture[0].rename(files / f"video{picture[0].suffix}")
+                    # Media left from before (an audio track whose video stream
+                    # was deleted) are replaced; the lock is held, so nothing reads them.
+                    store.folder(video).mkdir(parents=True, exist_ok=True)
+                    shutil.rmtree(store.media_folder(video), ignore_errors=True)
+                    files.rename(store.media_folder(video))
+                    store.update_info(video, id=video, title=details.get("title"),
+                                      channel=details.get("channel") or details.get("uploader"),
+                                      duration=details.get("duration"))
+                    return store.kept_media(video)
+                error = last_line(process) if process.returncode else (
+                    f"expected one video and one audio file, got {sorted(path.name for path in files.iterdir())}")
         finally:
-            shutil.rmtree(folder, ignore_errors=True)
+            shutil.rmtree(work, ignore_errors=True)
         uv = shutil.which("uv")
         if upgraded or uv is None:
             break
@@ -163,6 +169,16 @@ def download(video, media, run):
         media["upgraded"] = {"from": media["yt_dlp"], "to": new_version}
         media["yt_dlp"] = new_version
     raise MediaError(f"yt-dlp {media['yt_dlp']} could not download the video: {error}")
+
+
+def download_size(details, seconds):
+    """The bytes the chosen streams will take, as YouTube gives them, and
+    whether that is instead an estimate from the length (when it gives none)."""
+    streams = details.get("requested_downloads") or []
+    sizes = [stream.get("filesize") or stream.get("filesize_approx") for stream in streams]
+    if len(sizes) == 2 and all(sizes):
+        return sum(sizes), False
+    return store.length_estimate(seconds), True
 
 
 def duration(path, run=run):
@@ -225,48 +241,3 @@ def cut_audio(source, start, end, run=run):
     if not process.stdout:
         raise MediaError(f"The clip from {start}s is past the end of the video")
     return process.stdout
-
-
-def megabytes(size):
-    return f"{size / 1e6:.0f} MB"
-
-
-def list_kept():
-    """One line per kept video, largest first, then the total."""
-    folders = [path for path in store_dir().glob("*") if path.is_dir() and not path.name.startswith(".")]
-    sizes = {folder: {path.name: path.stat().st_size for path in folder.iterdir()} for folder in folders}
-    total = sum(sum(files.values()) for files in sizes.values())
-    lines = [f"{folder.name}  {megabytes(sum(files.values()))}  ("
-             + ", ".join(f"{name} {megabytes(size)}" for name, size in sorted(files.items())) + ")"
-             for folder, files in sorted(sizes.items(), key=lambda item: -sum(item[1].values()))]
-    count = f"{len(folders)} video{'' if len(folders) == 1 else 's'}"
-    return "\n".join(lines + [f"{count} kept, {megabytes(total)} in {store_dir()}"])
-
-
-def delete_kept(video):
-    """Delete a kept video's files; waits for a download in progress."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
-        raise MediaError(f"Not a YouTube video ID: {video}")
-    with store_lock():
-        folder = store_dir() / video
-        if not folder.is_dir():
-            raise MediaError(f"No kept files for {video}")
-        size = sum(path.stat().st_size for path in folder.iterdir())
-        shutil.rmtree(folder)
-    return f"Deleted the kept files of {video}, {megabytes(size)}"
-
-
-def main():
-    parser = argparse.ArgumentParser(description="List the kept videos, or delete one's files.")
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("list")
-    commands.add_parser("delete").add_argument("video", help="11-character YouTube video ID")
-    args = parser.parse_args()
-    try:
-        print(list_kept() if args.command == "list" else delete_kept(args.video))
-    except MediaError as error:
-        sys.exit(str(error))
-
-
-if __name__ == "__main__":
-    main()

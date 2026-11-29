@@ -13,16 +13,23 @@ timestamps are moved from the clip's start to the video's.
 Requests go to OpenRouter's Chat Completions with one key, OPENROUTER_API_KEY,
 pinned to Google AI Studio's standard endpoint: never Vertex (whose transcript
 times drifted in tests), never another provider. When the model is overloaded
-or unreachable, it waits and retries. Prints the answer, or writes it to
---output.
+or unreachable, it waits and retries.
 
-Every request is recorded, as one JSON line in
-~/.claude/mcp-servers/youtube/state/gemini-requests.jsonl: the clip, the
-settings, the key's fingerprint (never its value), each attempt, Gemini's
-finish reason, OpenRouter's token counts and cost as returned, the thought
-summary, and where the answer went. stderr gets a line per attempt as it
-happens and a summary at the end; both are made from the record, and the
-summary carries its id.
+Every answer is saved in the store (store.py), in the video's gemini/ folder,
+with its record beside it as NAME.record.json; a cut-off answer is saved as
+NAME.partial, and a failed request leaves only its record. stderr names the
+file ("answer: PATH") before anything is sent. The answer is also printed, or
+copied to --output. While the request runs, NAME.running marks it; a request
+identical to one running in another process waits for that one and uses its
+answer, unless --repeat asks for a second, independent answer.
+
+Every request is also recorded as one JSON line in the store's
+gemini-requests.jsonl: the clip, the settings, the key's fingerprint (never
+its value), each attempt, Gemini's finish reason, OpenRouter's token counts
+and cost as returned, the thought summary, a hash of the prompt (and schema)
+sent, and where the answer went. stderr gets a line per attempt as it happens
+and a summary at the end; both are made from the record, and the summary
+carries its id.
 """
 
 import argparse
@@ -37,11 +44,12 @@ import signal
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
-import media
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it off
+import media  # noqa: E402
+import store  # noqa: E402
 
 
 # Defaults for the settings a caller can choose. Without --max-output-tokens
@@ -104,6 +112,12 @@ TRANSCRIPT_PROMPT = (
     "mark only what cannot. Unmarked words mean their sound was clear. "
     "Return only the specified JSON structure."
 )
+# Named in each transcript's record, beside a hash of the prompt and schema,
+# so a later session can tell a transcript made with an older prompt. Raise
+# it with any change to the prompt or the schema.
+TRANSCRIPT_PROMPT_VERSION = "v3"
+# How often a request waiting for an identical one checks whether it ended.
+WAIT_SECONDS = 5
 
 # Added to every question, so the answer's times can be found and moved from
 # the clip's start to the video's; other numbers in a free answer, such as
@@ -188,10 +202,6 @@ def config_dir():
     return Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()
 
 
-def state_dir():
-    return config_dir() / "mcp-servers/youtube/state"
-
-
 def key_file():
     return config_dir() / "secrets/openrouter.env"
 
@@ -215,25 +225,18 @@ def fingerprint(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:8]
 
 
-def video_id(url):
-    """The 11-character ID from a YouTube link of any usual form, or a bare ID;
-    None if there is none. Anything else in the link, such as a time, is
-    dropped."""
-    url = url.strip()
-    if re.fullmatch(r"[A-Za-z0-9_-]{11}", url):
-        return url
-    parsed = urllib.parse.urlparse(url if "//" in url else f"https://{url}")
-    host = (parsed.hostname or "").removeprefix("www.").removeprefix("m.")
-    path = parsed.path.strip("/").split("/")
-    if host == "youtu.be":
-        candidate = path[0]
-    elif host in ("youtube.com", "music.youtube.com") and path[0] == "watch":
-        candidate = urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
-    elif host == "youtube.com" and path[0] in ("shorts", "live", "embed") and len(path) > 1:
-        candidate = path[1]
-    else:
-        return None
-    return candidate if re.fullmatch(r"[A-Za-z0-9_-]{11}", candidate) else None
+video_id = store.video_id
+
+
+def text_hash(prompt, schema=None):
+    """A hash of the exact prompt sent, and the schema if any, so records can
+    show whether two answers were asked the same way."""
+    content = json.dumps({"prompt": prompt, "schema": schema}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def transcript_prompt_hash():
+    return text_hash(TRANSCRIPT_PROMPT, TRANSCRIPT_RESPONSE_SCHEMA)
 
 
 def shift_timestamps(text, seconds):
@@ -414,6 +417,10 @@ def parse_arguments():
     parser.add_argument("--max-output-tokens", type=int, help="thinking and answer together")
     parser.add_argument("--note", help="why these settings, kept in the request record")
     parser.add_argument("--caller", default="claude-code", help="who asked, kept in the request record")
+    parser.add_argument("--allow-over-media-limit", action="store_true",
+                        help="download this video even past the store's kept-media limit; only when the user agrees")
+    parser.add_argument("--repeat", action="store_true",
+                        help="send even if an identical request is running, for a second, independent answer")
     args = parser.parse_args()
     if args.stills is not None:
         if args.prompt is None:
@@ -444,7 +451,7 @@ def new_record(args):
         where = {"mode": "stills", "stills": {"asked": args.stills, "detail": args.detail}}
     else:
         where = {"start": args.start, "end": args.end, "mode": "transcript" if args.prompt is None else "prompt"}
-    return {
+    record = {
         "id": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(2),
         "video": media.watch_url(args.video),
         **where,
@@ -456,14 +463,79 @@ def new_record(args):
         "note": args.note,
         "attempts": [],
     }
+    if args.prompt is None:
+        record["prompt_version"] = TRANSCRIPT_PROMPT_VERSION
+    return record
 
 
-def ask(args, record):
+def answer_name(args, record):
+    """The answer's file name in the store: the kind, the span, the request id."""
+    if args.stills is not None:
+        times = sorted(set(args.stills))
+        span = f"{times[0]:g}s" if len(times) == 1 else f"{times[0]:g}-{times[-1]:g}s"
+        return f"stills_{span}_{record['id']}.md"
+    kind, suffix = ("transcript", "json") if args.prompt is None else ("question", "md")
+    return f"{kind}_{args.start}-{args.end}s_{record['id']}.{suffix}"
+
+
+def request_key(args):
+    """What makes two requests the same request."""
+    same = {"start": args.start, "end": args.end, "stills": args.stills, "detail": args.detail, "prompt": args.prompt,
+            "model": args.model, "thinking_level": args.thinking_level, "max_output_tokens": args.max_output_tokens}
+    return hashlib.sha256(json.dumps(same, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def claim(args, record):
+    """Claim the answer's name in the store, with a .running marker, and return
+    it; or, when an identical request is running in another process (and not
+    --repeat), wait for it to end and return None after delivering its answer."""
+    folder = store.gemini_folder(args.video)
+    key = request_key(args)
+    with store.requests_lock():
+        same = [(name, marker) for name, marker in store.running(args.video).items() if marker.get("key") == key]
+        if not same or args.repeat:
+            name = answer_name(args, record)
+            store.write_json(folder / f"{name}.running", {
+                "id": record["id"], "pid": os.getpid(), "key": key, "caller": args.caller,
+                "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            log_to_stderr(f"answer: {folder / name}")
+            return name
+    other, marker = same[0]
+    log_to_stderr(f"waiting for the same request, started {marker.get('started')} by {marker.get('caller')} "
+                  f"({other}); --repeat would send this one too")
+    while other in store.running(args.video):
+        time.sleep(WAIT_SECONDS)
+    record["waited_for"] = other
+    finished = store.read_json(folder / f"{other}{store.RECORD}") or {}
+    if finished.get("outcome") == "ok" and (folder / other).is_file():
+        record["answer"] = str(folder / other)
+        deliver(args, record, (folder / other).read_text(encoding="utf-8").rstrip("\n"), complete=True)
+        return None
+    raise GeminiError(f"The same request, sent by another process ({other}), ended "
+                      f"{finished.get('outcome', 'without a record')}"
+                      + (f": {finished['error']}" if finished.get("error") else "")
+                      + "; change the request, or send it with --repeat")
+
+
+def deliver(args, record, text, complete):
+    """Print the answer, or copy it to --output (as OUTPUT.partial if cut off)."""
+    if args.output is None:
+        print(text)
+        return
+    output = args.output if complete else Path(f"{args.output}.partial")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(text + "\n", encoding="utf-8")
+    record["output"] = str(output.resolve())
+    print(output)
+
+
+def ask(args, record, name):
     """Send the request, save the answer, and fill in the record; raise
     GeminiError if there is no complete answer."""
     key = load_key()
     record["key"] = {"fingerprint": fingerprint(key)}
-    video, audio = media.fetch(args.video, record.setdefault("media", {}), log=log_to_stderr)
+    video, audio = media.fetch(args.video, record.setdefault("media", {}), need_video=args.prompt is not None,
+                               allow_over_limit=args.allow_over_media_limit, log=log_to_stderr)
     if args.stills is not None:
         # The labels give each still's time in the video, so the answer's
         # times need no moving.
@@ -481,6 +553,7 @@ def ask(args, record):
         parts, question = [video_part(clip)], f"{args.prompt}\n\n{TIMES_NOTE}"
         record["clip"] = {"bytes": len(clip)}
     body = build_request(parts, question, args.model, args.thinking_level, args.max_output_tokens)
+    record["prompt_sha256"] = transcript_prompt_hash() if question is None else text_hash(question)
     response = call_gemini(key, body, record["attempts"])
     text = record_response(record, response)
     if args.prompt is None:
@@ -492,15 +565,11 @@ def ask(args, record):
     elif args.stills is None:
         text, record["clip"]["times_moved"] = shift_clip_times(text, args.start)
     complete = record["finish_reason"] == "STOP"
-    if args.output is None:
-        print(text)
-    else:
-        # An incomplete answer is kept, but never under a reusable name.
-        output = args.output if complete else Path(f"{args.output}.partial")
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(text + "\n", encoding="utf-8")
-        record["output"] = str(output.resolve())
-        print(output)
+    # An incomplete answer is kept, but never under a reusable name.
+    saved = store.gemini_folder(args.video) / (name if complete else f"{name}.partial")
+    store.write_atomic(saved, text + "\n")
+    record["answer"] = str(saved)
+    deliver(args, record, text, complete)
     if not complete:
         advice = "; use a smaller clip or fewer stills, a lower thinking level or a higher output limit"
         raise GeminiError(f"Incomplete answer (finishReason {record['finish_reason']})"
@@ -560,14 +629,27 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     record = new_record(args)
     started = time.time()
+    name = None
     try:
-        ask(args, record)
-        record["outcome"] = "ok"
-    except (GeminiError, media.MediaError) as error:
+        name = claim(args, record)
+        if name is None:
+            record["outcome"] = "reused"
+        else:
+            ask(args, record, name)
+            record["outcome"] = "ok"
+    except (GeminiError, store.StoreError) as error:
         record["outcome"] = "incomplete" if "finish_reason" in record else "failed"
         record["error"] = str(error)
     record["seconds"] = round(time.time() - started, 1)
-    save_record(record, state_dir() / "gemini-requests.jsonl")
+    if name is not None:
+        folder = store.gemini_folder(args.video)
+        # The record goes beside the answer only for a request that reached
+        # Gemini; it is written before the marker goes, so a process waiting
+        # for this request finds both.
+        if record["attempts"]:
+            store.write_json(folder / f"{name}{store.RECORD}", record)
+        (folder / f"{name}.running").unlink(missing_ok=True)
+    save_record(record, store.requests_file())
     log_to_stderr(summary_line(record))
     if "error" in record:
         sys.exit(record["error"])

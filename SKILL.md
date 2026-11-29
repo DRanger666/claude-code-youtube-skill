@@ -49,18 +49,28 @@ exit and resume the session:
 sh "${CLAUDE_SKILL_DIR}/scripts/setup_youtube_mcp.sh"
 ```
 
-## Saved Gemini material
+## Saved Gemini material: the store
 
-Reusable answers live in one folder per video:
+Every Gemini answer is saved in the store, `~/YouTube_store` (or
+`$YOUTUBE_STORE`), with the video's kept media, one folder per video. The store
+needs a case-sensitive file system, so it works on Linux only. Look there before
+any Gemini request (an ID goes after `--`, since one can start with `-`):
 
 ```sh
-ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/mcp-servers/youtube/state/VIDEO_ID"
+python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" list
+python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" show -- VIDEO_ID
+python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" read -- VIDEO_ID NAME
 ```
 
-Files are named `TYPE-START-END.EXT`, with times in seconds. `TYPE` is
-`transcript` (`.json`), or `summary`, `visuals`, or `onscreen-text` (`.md`). If a
-file covers the time you need, read it and do not call Gemini. A `.partial` file
-is an incomplete answer; do not rely on it.
+`show` lists each answer with its span, settings, date and cost:
+`transcript_START-ENDs_ID.json`, `question_START-ENDs_ID.md` or
+`stills_TIMESs_ID.md`, with times in seconds. `read` with `NAME.record.json`
+gives the full record, the prompt included. If an answer covers what you need,
+read it and do not call Gemini. A transcript marked `OLDER prompt` was made
+with an earlier transcript prompt; it is still usable, but tell the user. A
+`partial` answer was cut off and a `failed` one has only its record; do not rely
+on either. A `running` request is still going: wait for it rather than sending
+it again.
 
 ## Gemini
 
@@ -68,13 +78,16 @@ Gemini is the eyes and ears for what captions lack, such as a board, a slide, or
 a video without captions. Ask it what is visible or audible, and do the reasoning
 yourself.
 
-Transcript of a clip, saved for reuse:
+Transcript of a clip:
 
 ```sh
 python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
-  --video-url URL --start 0 --end 600 --transcript \
-  --output "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/mcp-servers/youtube/state/VIDEO_ID/transcript-0-600.json"
+  --video-url URL --start 0 --end 600 --transcript
 ```
+
+Every answer, of any kind, is saved in the store, and its first stderr line
+(`answer: PATH`) names the file before anything is sent. The answer is also
+printed; `--output FILE` puts a copy where the user wants one instead.
 
 A transcript marks doubt inside each segment's text, by the quality of the
 sound: `{word?}` is Gemini's best reading of a faint, masked, distorted or
@@ -131,18 +144,33 @@ matters, you can offer it for the user to check ("at 0:42 it is X or Y; listen
 if you want to be sure") and carry on either way.
 
 The first request on a video, of any kind, downloads the whole video once and
-keeps it, so it can take minutes (about 2.5 for a 78-minute video); later
-requests on that video start at once. Run a first request on a long video in the background.
-Kept videos use disk until deleted (about 4 MB a minute of video). When the
-user is done with a video, or asks, list and delete them:
+keeps it in the store, so it can take minutes (about 2.5 for a 78-minute video,
+1.3 for a 34-minute one); later requests on that video start at once. Run a
+first request on a long video in the background. A transcript needs only the
+audio, so a video whose video stream was deleted can still be transcribed.
+
+Kept media use disk until deleted: from 2.4 to 8.6 MB a minute of video so far.
+Before a download, its size is checked against two limits in the store's
+`settings.json`: 5 GB of kept media in all (`max_media_gb`), and 5 GB of disk
+left free (`min_free_gb`). Over the first, the request stops before downloading
+and lists the kept videos, least recently used first, with their sizes. Show
+the user that list and ask what to do; never choose for them. They can delete
+media:
 
 ```sh
-python3 "${CLAUDE_SKILL_DIR}/scripts/media.py" list
-python3 "${CLAUDE_SKILL_DIR}/scripts/media.py" delete VIDEO_ID
+python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" delete -- VIDEO_ID
+python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" delete --video-only -- VIDEO_ID
 ```
 
-A one-off question prints its answer and saves nothing. Gemini gets the clip
-as video at 360p with its sound, so it sees and hears it:
+The first deletes a video's media, the second only its video stream, keeping
+the audio for transcripts; answers always stay. Or, only if the user agrees,
+send the request again with `--allow-over-media-limit`, which allows that one
+download over the limit. The free-space limit is never passed. Delete an answer
+only when the user asks: `store.py delete-answer -- VIDEO_ID NAME`. When the
+user is done with a video, offer to delete its media.
+
+A one-off question is saved too, like every answer. Gemini gets the clip as
+video at 360p with its sound, so it sees and hears it:
 
 ```sh
 python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
@@ -177,8 +205,10 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
 - Each still was tested alone in a request; several in one request, with their
   time labels, have not been checked against single ones yet.
 
-For reusable material, add `--output` with the same naming, and save only what is
-worth reusing.
+A request identical to one still running in another session (same video, span
+or stills, prompt and settings) waits for it and uses its answer instead of
+paying twice. `--repeat` sends it anyway, for a second, independent answer, such
+as when comparing two readings.
 
 The defaults suit a first request: `google/gemini-4-hydrogen`, thinking level
 `medium` (`low` for stills), and no output limit below the model's maximum. Settings exist
@@ -208,12 +238,14 @@ try again a few minutes later. "OpenRouter balance too low" means the user must
 top up their OpenRouter balance (video needs at least $1.00 of it); other errors
 repeat, so change the request.
 
-Every request, including one that fails, is recorded as one JSON line in
-`${CLAUDE_CONFIG_DIR:-$HOME/.claude}/mcp-servers/youtube/state/gemini-requests.jsonl`:
-the clip, the settings, each attempt, Gemini's finish reason, the token counts
-and cost, its summary of its own thinking, and where the answer went. The script's last stderr line before any error
-summarizes it and gives its id. Read the records when a request goes wrong or
-when choosing settings for the next one.
+Every request that reached Gemini has its record beside its answer
+(`NAME.record.json`), and every request, including one that never reached
+Gemini, is also recorded as one JSON line in the store's `gemini-requests.jsonl`:
+the clip, the settings, a hash of the prompt sent, each attempt, Gemini's finish
+reason, the token counts and cost, its summary of its own thinking, and where
+the answer went. The script's last stderr line before any error summarizes it
+and gives its id. Read the records when a request goes wrong or when choosing
+settings for the next one.
 
 Long videos go in clips, one at a time: 600 seconds with a 4-second overlap for
 transcripts (only 60 and 120 seconds have been tested on this route, so start
@@ -227,8 +259,8 @@ question, which Gemini is asked to use and the script moves; a time written any
 other way counts from the clip's start. Gemini's times for things seen run up
 to 1 second early.
 
-Each call costs money, so check the saved folder first and do not repeat a call
-that succeeded.
+Each call costs money, so check the store first and do not repeat a call that
+succeeded.
 
 ## Keys
 

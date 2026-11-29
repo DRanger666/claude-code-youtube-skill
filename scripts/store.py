@@ -1,0 +1,491 @@
+"""The store: one folder per YouTube video, for what took money or time to get.
+
+    ~/YouTube_store/                    or $YOUTUBE_STORE
+      settings.json                     the disk limits below, which the user can change
+      gemini-requests.jsonl             every Gemini request, one JSON line each
+      video_data/yt-VIDEO_ID/
+        info.json                       title, channel, length, and when it was last used
+        media/video.EXT, audio.EXT      the downloaded video stream and audio track
+        gemini/NAME                     each answer, with NAME.record.json beside it:
+                                        NAME.partial for a cut-off answer, only the
+                                        record for a failed one, NAME.running while
+                                        the request is in progress
+
+Only the downloaded media and Gemini's answers are kept: clips and stills are
+cut again from the media in a second, and captions are fetched again for
+free. Nothing is deleted on its own. Deleting a video's media keeps its
+answers; an answer is deleted only on request.
+
+Video IDs are 11 characters from A-Z a-z 0-9 _ -, checked before any path is
+made from one. Folders get the yt- prefix, so no name starts with "-". IDs
+that differ only by case are different videos, so the store needs a
+case-sensitive file system: Linux.
+
+Before a download, the video's size, as YouTube gives it for the chosen
+streams (or, if it gives none, an estimate from the length at a high rate),
+is checked against two limits in settings.json: the total of kept
+media (max_media_gb, 5 by default), and the disk space left afterwards
+(min_free_gb, 5 by default). Over the first, the download does not start and
+the kept videos are listed for the user to choose from; the user may also
+allow this one download over it. The second is never passed.
+
+As a command (VIDEO is a link or an ID; an ID goes after --, since one can
+start with -):
+
+    python3 store.py list                           every video: title, answers, media, last use
+    python3 store.py show -- VIDEO                  one video's media and answers
+    python3 store.py read -- VIDEO NAME             an answer, or its NAME.record.json
+    python3 store.py delete -- VIDEO                delete the video's media; answers stay
+    python3 store.py delete --video-only -- VIDEO   delete only the video stream, keep the audio
+    python3 store.py delete-answer -- VIDEO NAME    delete one answer and its record
+"""
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+import urllib.parse
+from pathlib import Path
+
+ID = re.compile(r"[A-Za-z0-9_-]{11}")
+PREFIX = "yt-"
+DEFAULT_SETTINGS = {"max_media_gb": 5, "min_free_gb": 5}
+# For a video whose size YouTube does not give: the highest rate seen for
+# 720p video and its audio (8.6 MB a minute on 2026-11-30; a lecture with
+# little motion came to 2.4), so that the estimate errs high.
+MB_PER_MINUTE = 9
+RECENT_SECONDS = 24 * 3600
+RECORD = ".record.json"
+STATES = (".running", ".partial")
+
+
+class StoreError(Exception):
+    """A request the store refuses, or a file it cannot find; the message says why."""
+
+
+def root():
+    return Path(os.environ.get("YOUTUBE_STORE") or "~/YouTube_store").expanduser()
+
+
+def requests_file():
+    return root() / "gemini-requests.jsonl"
+
+
+def video_id(text):
+    """The 11-character ID from a YouTube link of any usual form, or a bare ID;
+    None if there is none. Anything else in the link, such as a time, is
+    dropped."""
+    text = text.strip()
+    if ID.fullmatch(text):
+        return text
+    parsed = urllib.parse.urlparse(text if "//" in text else f"https://{text}")
+    host = (parsed.hostname or "").removeprefix("www.").removeprefix("m.")
+    path = parsed.path.strip("/").split("/")
+    if host == "youtu.be":
+        candidate = path[0]
+    elif host in ("youtube.com", "music.youtube.com") and path[0] == "watch":
+        candidate = urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
+    elif host == "youtube.com" and path[0] in ("shorts", "live", "embed") and len(path) > 1:
+        candidate = path[1]
+    else:
+        return None
+    return candidate if ID.fullmatch(candidate) else None
+
+
+def checked(video):
+    if not isinstance(video, str) or not ID.fullmatch(video):
+        raise StoreError(f"Not a YouTube video ID: {video!r}")
+    return video
+
+
+def folder(video):
+    return root() / "video_data" / (PREFIX + checked(video))
+
+
+def media_folder(video):
+    return folder(video) / "media"
+
+
+def gemini_folder(video):
+    return folder(video) / "gemini"
+
+
+def write_atomic(path, data):
+    """Write to a temporary file beside path, then rename it into place, so a
+    reader never sees half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(data if isinstance(data, bytes) else data.encode("utf-8"))
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def write_json(path, value):
+    write_atomic(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+
+
+def settings():
+    """The limits, from settings.json; written with the defaults the first time,
+    so the user has a file to change."""
+    path = root() / "settings.json"
+    values = read_json(path)
+    if values is None:
+        write_json(path, DEFAULT_SETTINGS)
+        values = {}
+    return {**DEFAULT_SETTINGS, **values}
+
+
+@contextlib.contextmanager
+def held(name, log=lambda line: None, waiting=""):
+    """An exclusive lock on root()/name, waited for if another process holds it."""
+    root().mkdir(parents=True, exist_ok=True)
+    with open(root() / name, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if waiting:
+                log(waiting)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def media_lock(log=lambda line: None):
+    """Held while media change: a download (one yt-dlp at a time, across every
+    process) or a deletion."""
+    return held(".media.lock", log, "waiting for another download to finish")
+
+
+def requests_lock():
+    """Held for a moment while a request looks for an identical one and claims its name."""
+    return held(".requests.lock")
+
+
+def info(video):
+    return read_json(folder(video) / "info.json", {})
+
+
+def update_info(video, **fields):
+    write_json(folder(video) / "info.json", {**info(video), **fields})
+
+
+def mark_used(video):
+    update_info(video, last_used=int(time.time()))
+
+
+def media_files(video):
+    """{name: size} of the video's kept media."""
+    path = media_folder(video)
+    return {file.name: file.stat().st_size for file in path.iterdir() if file.is_file()} if path.is_dir() else {}
+
+
+def kept_media(video):
+    """The kept (video, audio) files; either is None if not kept."""
+    path = media_folder(video)
+    found = [sorted(path.glob(f"{kind}.*")) if path.is_dir() else [] for kind in ("video", "audio")]
+    return tuple(files[0] if files else None for files in found)
+
+
+def videos():
+    """Every video in the store, by ID."""
+    path = root() / "video_data"
+    if not path.is_dir():
+        return []
+    return sorted(entry.name[len(PREFIX):] for entry in path.iterdir()
+                  if entry.is_dir() and entry.name.startswith(PREFIX) and ID.fullmatch(entry.name[len(PREFIX):]))
+
+
+def alive(pid):
+    if not isinstance(pid, int) or pid <= 0:  # 0 would mean this process's group
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def running(video):
+    """The requests in progress on a video: {answer name: marker}. A marker
+    whose process has ended (killed before it could remove it) is left out."""
+    path = gemini_folder(video)
+    found = {}
+    for marker in sorted(path.glob("*.running")) if path.is_dir() else []:
+        try:
+            content = read_json(marker, {})
+        except ValueError:  # being written this moment
+            content = {"pid": -1}
+        if isinstance(content, dict) and alive(content.get("pid")):
+            found[marker.name[:-len(".running")]] = content
+    return found
+
+
+def megabytes(size):
+    return f"{size / 1e6:,.0f} MB"
+
+
+def when(seconds):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds)) if seconds else "never"
+
+
+def describe_media(files):
+    if not files:
+        return "no media kept"
+    return f"{megabytes(sum(files.values()))} (" + ", ".join(
+        f"{name.split('.')[0]} {megabytes(size)}" for name, size in sorted(files.items())) + ")"
+
+
+def length_estimate(seconds):
+    """The size of a video whose size YouTube does not give, in bytes."""
+    return seconds / 60 * MB_PER_MINUTE * 1e6
+
+
+def check_space(video, size, seconds, estimated=False, allow_over_limit=False, now=time.time):
+    """Refuse a download of size bytes that would break a limit, with what the
+    user can do; estimated says the size came from the length."""
+    limits = settings()
+    estimate = size
+    others = [other for other in videos() if other != video]
+    kept = {other: media_files(other) for other in others}
+    total = sum(sum(files.values()) for files in kept.values())
+    free = shutil.disk_usage(root()).free
+    minutes = f"{seconds / 60:.0f} min"
+    amount = f"about {megabytes(estimate)}, estimated from its length" if estimated else megabytes(estimate)
+    if free - estimate < limits["min_free_gb"] * 1e9:
+        raise StoreError(
+            f"Not downloaded: this video ({minutes}, {amount}) would leave "
+            f"{megabytes(max(free - estimate, 0))} free on the disk, under the {limits['min_free_gb']} GB minimum "
+            f"in {root() / 'settings.json'}. Free disk space, or delete kept media (store.py list)."
+        )
+    if allow_over_limit or total + estimate <= limits["max_media_gb"] * 1e9:
+        return
+    busy = {other for other in others if running(other)}
+    offered = sorted((other for other in others if kept[other] and other not in busy),
+                     key=lambda other: info(other).get("last_used", 0))
+    lines = [
+        f"Not downloaded: this video ({minutes}) would add {amount}{',' if estimated else ''} to the "
+        f"{megabytes(total)} of kept media, over the {limits['max_media_gb']} GB limit in "
+        f"{root() / 'settings.json'}.",
+        "Kept videos, least recently used first"
+        + (f" (left out: {len(busy)} with a request running)" if busy else "") + ":",
+    ]
+    for other in offered:
+        details = info(other)
+        used = details.get("last_used", 0)
+        recent = " RECENTLY USED" if used and now() - used < RECENT_SECONDS else ""
+        video_only = sum(size for name, size in kept[other].items() if name.startswith("video."))
+        lines.append(f"  {other}  {details.get('title', '(no title)')!r}  last used {when(used)}{recent}; "
+                     f"{describe_media(kept[other])}; deleting only the video stream frees {megabytes(video_only)}")
+    if not offered:
+        lines.append("  (none can be offered)")
+    lines.append(
+        "Ask the user which to delete: store.py delete -- ID deletes a video's media, store.py delete "
+        "--video-only -- ID keeps its audio (enough for transcripts); answers always stay. Or, only if the "
+        "user agrees, send this request again allowing it over the limit."
+    )
+    raise StoreError("\n".join(lines))
+
+
+def answers(video):
+    """The video's answers, oldest first: (name, record or None, state), where
+    state is "ok", "partial", "failed", "running" or "no record"."""
+    path = gemini_folder(video)
+    if not path.is_dir():
+        return []
+    names = set()
+    for entry in path.iterdir():
+        name = entry.name
+        if name.startswith("."):
+            continue
+        for suffix in (RECORD, *STATES):
+            if name.endswith(suffix):
+                name = name[:-len(suffix)]
+                break
+        names.add(name)
+    in_progress = running(video)
+    found = []
+    for name in sorted(names):
+        record = read_json(path / f"{name}{RECORD}")
+        if name in in_progress:
+            state = "running"
+        elif record is None:
+            state = "no record"
+        elif (path / name).exists():
+            state = "ok"
+        elif (path / f"{name}.partial").exists():
+            state = "partial"
+        else:
+            state = "failed"
+        found.append((name, record, state))
+    return found
+
+
+def answer_line(name, record, state, current_prompt=None):
+    """One answer, with what a later session needs to judge it."""
+    if record is None:
+        return f"  {name}  [{state}]"
+    if record.get("mode") == "stills":
+        what = "stills at " + ", ".join(f"{time:g}s" for time in record.get("stills", {}).get("asked", []))
+    else:
+        what = f"{record.get('mode')} {record.get('start')}-{record.get('end')}s"
+    usage = record.get("usage") or {}
+    parts = [what, record.get("model") or "model unknown", f"thinking {record.get('thinking_level') or 'unknown'}",
+             f"made {record['id'][:8]}" if record.get("id") else "date unknown"]
+    if usage.get("cost") is not None:
+        parts.append(f"${usage['cost']:.4f}")
+    if record.get("imported"):
+        parts.append(f"imported from {record['imported'].get('from')}: {record['imported'].get('note', '')}")
+    if record.get("mode") == "transcript" and current_prompt:
+        parts.append("current prompt" if record.get("prompt_sha256") == current_prompt
+                     else f"OLDER prompt ({record.get('prompt_version') or 'version unknown'})")
+    if record.get("prompt"):
+        prompt = record["prompt"]
+        parts.append("prompt: " + (prompt if len(prompt) <= 160 else prompt[:160] + "..."))
+    if record.get("note"):
+        parts.append(f"note: {record['note']}")
+    if state == "failed" and record.get("error"):
+        parts.append(f"error: {record['error'][:200]}")
+    return f"  {name}  [{state}]  " + "; ".join(parts)
+
+
+def show(video, current_prompt=None):
+    """One video: its info, its media, and every answer."""
+    details = info(video)
+    files = media_files(video)
+    lines = [
+        f"{video}  {details.get('title', '(no title)')!r}  by {details.get('channel', 'unknown')}"
+        + (f", {details['duration'] / 60:.0f} min" if details.get("duration") else ""),
+        f"https://www.youtube.com/watch?v={video}",
+        f"Media: {describe_media(files)}; last used {when(details.get('last_used'))}",
+        f"Folder: {folder(video)}",
+    ]
+    found = answers(video)
+    lines.append(f"Answers ({len(found)}):" if found else "No answers yet.")
+    lines += [answer_line(name, record, state, current_prompt) for name, record, state in found]
+    return "\n".join(lines)
+
+
+def list_videos():
+    """Every video: title, answers, media and last use, most recently used first."""
+    rows = []
+    for video in videos():
+        details, files = info(video), media_files(video)
+        found = answers(video)
+        rows.append((details.get("last_used", 0), f"{video}  {details.get('title', '(no title)')!r}; "
+                     f"{len(found)} answer{'' if len(found) == 1 else 's'}; media {describe_media(files)}; "
+                     f"last used {when(details.get('last_used'))}"))
+    total = sum(sum(media_files(video).values()) for video in videos())
+    limit = settings()["max_media_gb"]
+    lines = [row for _, row in sorted(rows, key=lambda row: -row[0])]
+    count = f"{len(rows)} video{'' if len(rows) == 1 else 's'}"
+    return "\n".join(lines + [f"{count}; kept media {megabytes(total)} of the {limit} GB limit, in {root()}"])
+
+
+def answer_path(video, name):
+    """A file of the video's answers, by the name show() gives (or that name
+    plus .record.json or .partial); nothing outside its gemini folder."""
+    if not name or "/" in name or name.startswith("."):
+        raise StoreError(f"Not an answer name: {name!r}")
+    path = gemini_folder(video) / name
+    if not path.is_file():
+        raise StoreError(f"No answer {name} for {video}; store.py show -- {video} lists them")
+    return path
+
+
+def read(video, name):
+    return answer_path(video, name).read_text(encoding="utf-8")
+
+
+def delete_media(video, video_only=False):
+    """Delete a video's kept media, or only its video stream; its answers stay.
+    Refused while a request on the video is running."""
+    checked(video)
+    with media_lock():
+        if running(video):
+            raise StoreError(f"A Gemini request on {video} is running; delete its media after it ends")
+        files = media_files(video)
+        targets = [name for name in files if name.startswith("video.")] if video_only else list(files)
+        if not targets:
+            raise StoreError(f"No kept {'video stream' if video_only else 'media'} for {video}")
+        if video_only:
+            for name in targets:
+                (media_folder(video) / name).unlink()
+        else:
+            shutil.rmtree(media_folder(video))
+    freed = megabytes(sum(files[name] for name in targets))
+    if video_only:
+        return f"Deleted the video stream of {video}, {freed}; its audio and answers are kept"
+    return f"Deleted the media of {video}, {freed}; its answers are kept"
+
+
+def delete_answer(video, name):
+    """Delete one answer, with its record and any cut-off copy."""
+    base = name.removesuffix(RECORD).removesuffix(".partial")
+    if base in running(video):
+        raise StoreError(f"{base} is still running")
+    paths = [gemini_folder(video) / f"{base}{suffix}" for suffix in ("", RECORD, ".partial")]
+    if not any(path.is_file() for path in paths):
+        answer_path(video, name)  # raises with the reason
+    for path in paths:
+        path.unlink(missing_ok=True)
+    return f"Deleted the answer {base} of {video}"
+
+
+def main(arguments=None, current_prompt=None):
+    parser = argparse.ArgumentParser(description="The YouTube store: list it, show or read a video's "
+                                                 "material, delete media or an answer.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list")
+    for name in ("show", "read", "delete", "delete-answer"):
+        command = commands.add_parser(name)
+        if name == "delete":
+            command.add_argument("--video-only", action="store_true",
+                                 help="delete only the video stream and keep the audio, which transcripts need")
+        command.add_argument("video", help="a YouTube link, or an ID after --")
+        if name in ("read", "delete-answer"):
+            command.add_argument("name", help="the answer's name, as show gives it")
+    args = parser.parse_args(arguments)
+    try:
+        if args.command == "list":
+            print(list_videos())
+            return
+        video = video_id(args.video)
+        if video is None:
+            raise StoreError(f"Not a YouTube video link or ID: {args.video}")
+        if args.command == "show":
+            print(show(video, current_prompt))
+        elif args.command == "read":
+            print(read(video, args.name), end="")
+        elif args.command == "delete":
+            print(delete_media(video, args.video_only))
+        else:
+            print(delete_answer(video, args.name))
+    except StoreError as error:
+        sys.exit(str(error))
+
+
+if __name__ == "__main__":
+    # show marks a transcript made with an older prompt; the current one is
+    # gemini_video's, which imports this module. Its folder is put on the path
+    # because python3 -I leaves a script's own folder off it.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gemini_video
+    main(current_prompt=gemini_video.transcript_prompt_hash())

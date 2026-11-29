@@ -127,7 +127,7 @@ class MainTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
-        self.records = self.directory / "mcp-servers/youtube/state/gemini-requests.jsonl"
+        self.records = self.directory / "store/gemini-requests.jsonl"
 
     def run_main(self, call_gemini, output=None, extra=(), mode=("--transcript",), start="0",
                  cut_audio={"return_value": b"mp3 clip"}):
@@ -140,12 +140,14 @@ class MainTests(unittest.TestCase):
             arguments += ["--output", str(output)]
         logged = []
 
-        def fetch(video, record, log):
+        def fetch(video, record, need_video, allow_over_limit, log):
+            self.fetched = {"need_video": need_video, "allow_over_limit": allow_over_limit}
             record.update(downloaded=False, files={"video": f"/kept/{video}/video.mp4",
                                                    "audio": f"/kept/{video}/audio.webm"})
             return Path(f"/kept/{video}/video.mp4"), Path(f"/kept/{video}/audio.webm")
         with mock.patch.object(sys, "argv", arguments), \
-                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.directory)}), \
+                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.directory),
+                                             "YOUTUBE_STORE": str(self.directory / "store")}), \
                 mock.patch.object(gemini_video, "load_key", return_value="the-key"), \
                 mock.patch.object(gemini_video.media, "fetch", side_effect=fetch), \
                 mock.patch.object(gemini_video.media, "cut_audio", **cut_audio), \
@@ -173,11 +175,20 @@ class MainTests(unittest.TestCase):
         self.run_main(self.answering(answer()), output)
         self.assertEqual(output.read_text(encoding="utf-8"), "hi\n")
         record = self.record
-        self.assertRegex(record.pop("id"), r"^\d{8}T\d{6}Z-[0-9a-f]{4}$")
+        request = record.pop("id")
+        self.assertRegex(request, r"^\d{8}T\d{6}Z-[0-9a-f]{4}$")
         self.assertIsInstance(record.pop("seconds"), float)
+        saved = self.directory / f"store/video_data/yt-DStYkSO4Cc0/gemini/transcript_0-60s_{request}.json"
+        self.assertEqual(saved.read_text(encoding="utf-8"), "hi\n")
+        sidecar = json.loads(Path(f"{saved}.record.json").read_text(encoding="utf-8"))
+        self.assertEqual(sidecar, {**record, "id": request, "seconds": sidecar["seconds"]})
+        self.assertEqual(sorted(path.name for path in saved.parent.iterdir()), [saved.name, f"{saved.name}.record.json"])
+        self.assertEqual(self.fetched, {"need_video": False, "allow_over_limit": False})
+        self.assertEqual(self.logged[0], f"answer: {saved}")
         self.assertEqual(record, {
             "video": "https://www.youtube.com/watch?v=DStYkSO4Cc0", "start": 0, "end": 60,
-            "mode": "transcript", "prompt": None,
+            "mode": "transcript", "prompt": None, "prompt_version": "v3",
+            "prompt_sha256": gemini_video.transcript_prompt_hash(), "answer": str(saved),
             "model": gemini_video.MODEL, "thinking_level": gemini_video.THINKING_LEVEL,
             "max_output_tokens": None, "caller": "claude-code", "note": None,
             "key": {"fingerprint": gemini_video.fingerprint("the-key")},
@@ -226,14 +237,14 @@ class MainTests(unittest.TestCase):
             f"sys.path.insert(0, {str(Path(gemini_video.__file__).parent)!r})\n"
             "import gemini_video\n"
             "gemini_video.load_key = lambda: 'k'\n"
-            "gemini_video.media.fetch = lambda video, record, log: ('video.mp4', 'audio.webm')\n"
+            "gemini_video.media.fetch = lambda video, record, **_: ('video.mp4', 'audio.webm')\n"
             "gemini_video.media.cut_audio = lambda source, start, end: b'clip'\n"
             "gemini_video.post = lambda key, body: (print('sent', flush=True), time.sleep(30))\n"
             "sys.argv = ['gemini_video.py', '--video-url', 'DStYkSO4Cc0', '--start', '0', '--end', '60', '--transcript']\n"
             "gemini_video.main()\n"
         )
         child = subprocess.Popen([sys.executable, "-c", waiting], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": str(self.directory)})
+                                 text=True, env={**os.environ, "YOUTUBE_STORE": str(self.directory / "store")})
         self.assertEqual(child.stdout.readline(), "sent\n")
         child.send_signal(signal.SIGTERM)
         _, stderr = child.communicate(timeout=10)
@@ -269,6 +280,95 @@ class MainTests(unittest.TestCase):
         self.run_main(self.answering(answer()))
         self.assertEqual(len(self.records.read_text(encoding="utf-8").splitlines()), 2)
         self.assertEqual(self.records.stat().st_mode & 0o777, 0o600)
+
+    def answers(self):
+        folder = self.directory / "store/video_data/yt-DStYkSO4Cc0/gemini"
+        return sorted(path.name for path in folder.iterdir()) if folder.exists() else []
+
+    def test_a_one_off_question_is_saved_too_and_needs_the_video(self):
+        self.run_main(self.answering(answer("It says hello.")), mode=("--prompt", "What is on the board?"))
+        name = f"question_0-60s_{self.record['id']}.md"
+        self.assertEqual(self.answers(), [name, f"{name}.record.json"])
+        self.assertEqual(self.fetched, {"need_video": True, "allow_over_limit": False})
+        self.assertEqual(self.record["prompt_sha256"], gemini_video.text_hash(
+            f"What is on the board?\n\n{gemini_video.TIMES_NOTE}"))
+        self.assertNotIn("prompt_version", self.record)
+
+    def test_stills_answers_are_named_by_their_times(self):
+        self.run_main(self.answering(answer()), mode=("--prompt", "Copy it.", "--stills", "2532.5,2531"), start=None)
+        self.assertEqual(self.answers()[0], f"stills_2531-2532.5s_{self.record['id']}.md")
+
+    def test_an_incomplete_answer_is_kept_in_the_store_only_as_partial(self):
+        with self.assertRaises(SystemExit):
+            self.run_main(self.answering(answer(finish="MAX_TOKENS")))
+        name = f"transcript_0-60s_{self.record['id']}.json"
+        self.assertEqual(self.answers(), [f"{name}.partial", f"{name}.record.json"])
+
+    def test_a_failed_request_leaves_only_its_record_and_no_marker(self):
+        def overloaded(key, body, attempts, **_):
+            attempts.append({"status": 503, "seconds": 2.0, "error": "high demand"})
+            raise gemini_video.GeminiError("Gemini overloaded")
+        with self.assertRaises(SystemExit):
+            self.run_main(overloaded)
+        self.assertEqual(self.answers(), [f"transcript_0-60s_{self.record['id']}.json.record.json"])
+
+    def test_a_request_that_never_reached_gemini_leaves_nothing_beside_the_answers(self):
+        def never(key, body, attempts, **_):
+            raise AssertionError("nothing is sent")
+        with self.assertRaises(SystemExit):
+            self.run_main(never, cut_audio={"side_effect": gemini_video.media.MediaError("past the end")})
+        self.assertEqual(self.answers(), [])
+
+    def test_allowing_one_download_over_the_media_limit_is_passed_on(self):
+        self.run_main(self.answering(answer()), extra=["--allow-over-media-limit"])
+        self.assertEqual(self.fetched["allow_over_limit"], True)
+
+    def running_elsewhere(self, finish):
+        """An identical request running in another process: its marker, and a
+        sleep() that lets it finish as finish says (an answer text, or None to fail)."""
+        folder = self.directory / "store/video_data/yt-DStYkSO4Cc0/gemini"
+        folder.mkdir(parents=True)
+        name = "transcript_0-60s_other.json"
+        arguments = ["gemini_video.py", "--video-url", "DStYkSO4Cc0", "--start", "0", "--end", "60", "--transcript"]
+        with mock.patch.object(sys, "argv", arguments):
+            key = gemini_video.request_key(gemini_video.parse_arguments())
+        (folder / f"{name}.running").write_text(json.dumps({"pid": os.getpid(), "key": key, "caller": "connector",
+                                                            "started": "2026-11-30T10:00:00Z"}))
+
+        def sleep(seconds):
+            if finish is None:
+                (folder / f"{name}.record.json").write_text(json.dumps({"outcome": "failed", "error": "Gemini overloaded"}))
+            else:
+                (folder / name).write_text(finish + "\n")
+                (folder / f"{name}.record.json").write_text(json.dumps({"outcome": "ok"}))
+            (folder / f"{name}.running").unlink()
+        return folder / name, sleep
+
+    def test_an_identical_running_request_is_waited_for_and_its_answer_used(self):
+        other, sleep = self.running_elsewhere("their answer")
+        output = self.directory / "copy.json"
+        with mock.patch.object(gemini_video.time, "sleep", sleep):
+            self.run_main(self.answering(None), output)  # answering(None) would fail if called
+        self.assertEqual(output.read_text(encoding="utf-8"), "their answer\n")
+        self.assertEqual((self.record["outcome"], self.record["waited_for"], self.record["answer"]),
+                         ("reused", other.name, str(other)))
+        self.assertEqual(self.record["attempts"], [])
+        self.assertIn("waiting for the same request, started 2026-11-30T10:00:00Z by connector", self.logged[0])
+        self.assertEqual(self.answers(), [other.name, f"{other.name}.record.json"])
+
+    def test_when_the_identical_request_fails_this_one_says_so_and_sends_nothing(self):
+        _, sleep = self.running_elsewhere(None)
+        with mock.patch.object(gemini_video.time, "sleep", sleep), \
+                self.assertRaisesRegex(SystemExit, r"ended failed: Gemini overloaded; change the request, or send it "
+                                                   r"with --repeat$"):
+            self.run_main(self.answering(None))
+
+    def test_repeat_sends_even_while_an_identical_request_runs(self):
+        other, _ = self.running_elsewhere("unused")
+        self.run_main(self.answering(answer()), extra=["--repeat"])
+        self.assertEqual(self.record["outcome"], "ok")
+        self.assertIn(f"transcript_0-60s_{self.record['id']}.json", self.answers())
+        self.assertIn(f"{other.name}.running", self.answers())
 
     def test_a_transcript_sends_the_clip_as_audio_and_gives_video_timestamps(self):
         transcript = {
