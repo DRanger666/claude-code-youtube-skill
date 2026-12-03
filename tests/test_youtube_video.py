@@ -260,6 +260,23 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result.stderr.strip(), "YouTube did not give this video's details (LOGIN_REQUIRED: This video "
                          "is private); this says nothing about its captions. Try again in a minute")
 
+    def test_captions_say_no_captions_only_of_a_video_youtube_gave_and_ask_again_like_details(self):
+        # The captions command asks for the video as details does, so a
+        # refusal is an error, never "no captions", and is asked again.
+        refused = self.run_script("captions", "signInVide1")
+        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+        self.assertEqual(refused.stderr.strip().splitlines()[-1],
+                         "YouTube refused 4 times to give this video's details (LOGIN_REQUIRED: Sign in to confirm "
+                         "you're not a bot), the last 2 times with a new session; this says nothing about its "
+                         "captions. Try again later")
+        private = self.run_script("captions", "privateVid1")
+        self.assertIn("this says nothing about its captions", private.stderr)
+        self.assertIn("A talk refused once", self.run_script("captions", "refusedOnc1").stdout)
+        silent = self.run_script("captions", "silentVide1")
+        self.assertEqual(silent.stderr.strip(), "This video has no captions")
+        for result in (refused, private):
+            self.assertNotIn("has no captions", result.stderr)
+
     def test_captions_for_a_range_are_printed_or_saved(self):
         url = "https://www.youtube.com/watch?v=talkTalkTa1"
         result = self.run_script("captions", "talkTalkTa1", "--start", "60", "--end", "120")
