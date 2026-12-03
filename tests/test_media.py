@@ -106,7 +106,7 @@ class FetchTests(StoreTest):
             "title": "A talk", "channel": "A channel", "duration": 600})
         self.assertIsInstance(info["last_used"], int)
         self.assertEqual(sorted(path.name for path in self.root.iterdir() if not path.name.endswith(".lock")),
-                         ["settings.json", "video_data"])
+                         ["README.md", "settings.json", "video_data"])
 
     def test_kept_files_are_used_without_running_anything_and_the_use_is_noted(self):
         folder = self.keep()

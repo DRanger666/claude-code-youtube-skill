@@ -1,25 +1,15 @@
 """The store: one folder per YouTube video, for what took money or time to get.
 
-    ~/YouTube_store/                    or $YOUTUBE_STORE
-      settings.json                     the disk limits below, which the user can change
-      gemini-requests.jsonl             every Gemini request, one JSON line each
-      video_data/yt-VIDEO_ID/
-        info.json                       title, channel, length, and when it was last used
-        media/video.EXT, audio.EXT      the downloaded video stream and audio track
-        gemini/NAME                     each answer, with NAME.record.json beside it:
-                                        NAME.partial for a cut-off answer, only the
-                                        record for a failed one, NAME.running while
-                                        the request is in progress
-
-Only the downloaded media and Gemini's answers are kept: clips and stills are
-cut again from the media in a second, and captions are fetched again for
-free. Nothing is deleted on its own. Deleting a video's media keeps its
-answers; an answer is deleted only on request.
+Its layout, file names and settings are described for anyone reading the
+folder in STORE_README.md beside this script, which prepare() copies into the
+store as README.md: that file is the one description of the layout and the
+commands, so change it with the code. The store is ~/YouTube_store, or
+$YOUTUBE_STORE.
 
 Video IDs are 11 characters from A-Z a-z 0-9 _ -, checked before any path is
 made from one. Folders get the yt- prefix, so no name starts with "-". IDs
 that differ only by case are different videos, so the store needs a
-case-sensitive file system: Linux.
+case-sensitive file system (SKILL.md, Requirements).
 
 Before a download, the video's size, as YouTube gives it for the chosen
 streams (or, if it gives none, an estimate from the length at a high rate),
@@ -28,16 +18,6 @@ media (max_media_gb, 5 by default), and the disk space left afterwards
 (min_free_gb, 5 by default). Over the first, the download does not start and
 the kept videos are listed for the user to choose from; the user may also
 allow this one download over it. The second is never passed.
-
-As a command (VIDEO is a link or an ID; an ID goes after --, since one can
-start with -):
-
-    python3 store.py list                           every video: title, answers, media, last use
-    python3 store.py show -- VIDEO                  one video's media and answers
-    python3 store.py read -- VIDEO NAME             an answer, or its NAME.record.json
-    python3 store.py delete -- VIDEO                delete the video's media; answers stay
-    python3 store.py delete --video-only -- VIDEO   delete only the video stream, keep the audio
-    python3 store.py delete-answer -- VIDEO NAME    delete one answer and its record
 """
 
 import argparse
@@ -141,21 +121,38 @@ def read_json(path, default=None):
         return default
 
 
-def settings():
-    """The limits, from settings.json; written with the defaults the first time,
-    so the user has a file to change."""
+LAYOUT = Path(__file__).resolve().parent / "STORE_README.md"
+
+
+def prepare():
+    """Make the store if it is missing, with settings.json holding the default
+    limits for the user to change, and README.md describing the layout. Every
+    way into the store passes here (settings() and held()), so README.md is
+    rewritten as soon as the skill's copy differs from it."""
+    root().mkdir(parents=True, exist_ok=True)
     path = root() / "settings.json"
-    values = read_json(path)
-    if values is None:
+    if not path.exists():
         write_json(path, DEFAULT_SETTINGS)
-        values = {}
-    return {**DEFAULT_SETTINGS, **values}
+    text = LAYOUT.read_text(encoding="utf-8")
+    readme = root() / "README.md"
+    try:
+        current = readme.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        current = None
+    if current != text:
+        write_atomic(readme, text)
+
+
+def settings():
+    """The limits, from settings.json."""
+    prepare()
+    return {**DEFAULT_SETTINGS, **read_json(root() / "settings.json", {})}
 
 
 @contextlib.contextmanager
 def held(name, log=lambda line: None, waiting=""):
     """An exclusive lock on root()/name, waited for if another process holds it."""
-    root().mkdir(parents=True, exist_ok=True)
+    prepare()
     with open(root() / name, "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

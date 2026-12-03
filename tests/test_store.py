@@ -82,6 +82,48 @@ class SettingsTests(StoreTest):
         self.assertEqual(store.settings(), {"max_media_gb": 20, "min_free_gb": 5})
 
 
+class LayoutFileTests(StoreTest):
+    def readme(self):
+        return (self.root / "README.md").read_text(encoding="utf-8")
+
+    def test_the_first_lock_makes_the_store_with_its_readme_and_settings(self):
+        with store.requests_lock():
+            pass
+        self.assertEqual(self.readme(), store.LAYOUT.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads((self.root / "settings.json").read_text()), store.DEFAULT_SETTINGS)
+
+    def test_a_readme_that_differs_is_rewritten_and_one_that_matches_is_left_alone(self):
+        store.settings()
+        readme = self.root / "README.md"
+        readme.write_text("edited by hand\n")
+        store.settings()
+        self.assertEqual(self.readme(), store.LAYOUT.read_text(encoding="utf-8"))
+        os.utime(readme, ns=(1, 1))
+        store.settings()
+        self.assertEqual(readme.stat().st_mtime_ns, 1)
+
+    def test_the_layout_file_names_every_file_and_command_the_code_uses(self):
+        text = store.LAYOUT.read_text(encoding="utf-8")
+        names = ["settings.json", store.requests_file().name, "video_data/", f"{store.PREFIX}VIDEO_ID/", "info.json",
+                 "media/", "video.EXT", "audio.EXT", "gemini/", f"NAME{store.RECORD}", *(f"NAME{state}" for state in
+                 store.STATES), "transcript_START-ENDs_ID.json", "question_START-ENDs_ID.md", "stills_TIMESs_ID.md",
+                 *(f"`{key}` ({value})" for key, value in store.DEFAULT_SETTINGS.items())]
+        commands = ["store.py list", "store.py show -- VIDEO_ID", "store.py read -- VIDEO_ID NAME",
+                    "store.py delete -- VIDEO_ID", "store.py delete --video-only -- VIDEO_ID",
+                    "store.py delete-answer -- VIDEO_ID NAME"]
+        for name in names + commands:
+            self.assertIn(name, text)
+        # Every command and option the script takes is in that list.
+        def usage(*arguments):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+                store.main([*arguments, "--help"])
+            return output.getvalue()
+        taken = usage().split("{", 1)[1].split("}", 1)[0].split(",")
+        self.assertEqual(sorted(taken), sorted({command.split()[1] for command in commands}))
+        self.assertIn("--video-only", usage("delete"))
+
+
 class SpaceTests(StoreTest):
     def limit(self, gigabytes):
         self.root.mkdir(parents=True, exist_ok=True)

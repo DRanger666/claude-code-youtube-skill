@@ -9,15 +9,20 @@ It comes from [`codex-youtube-skill`](https://github.com/DRanger666/codex-youtub
 which began as a ChatGPT Work skill. The shared history is kept here, and much of
 what it built was later removed as more machinery than the job needed.
 
+## Requirements
+
+The skill is for Claude Code on your own Linux computer. Everything it needs
+(programs, network, keys) and everything it writes on the computer is listed in
+one place, the Requirements section of [`SKILL.md`](SKILL.md#requirements),
+which Claude reads too; the web connector, which runs the same scripts, needs
+the same. `SKILL.md` also declares this in its `compatibility` field, from the
+[Agent Skills specification](https://agentskills.io/specification), for other
+places that load skills; Claude Code ignores that field.
+
 ## Install
 
-The skill runs on Linux only: its store keeps one folder per video ID, and IDs
-that differ only by case are different videos, so it needs a case-sensitive
-file system.
-
-Gemini requests need [yt-dlp](https://github.com/yt-dlp/yt-dlp), with its
-JavaScript challenge solvers, and ffmpeg (with ffprobe); yt-dlp uses Node, which
-the YouTube server also needs, for YouTube's challenges:
+First whichever programs from Requirements are missing; for
+[yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg:
 
 ```sh
 uv tool install 'yt-dlp[default]'   # its own environment; the command goes in ~/.local/bin
@@ -84,37 +89,19 @@ below $1.00 of balance, whatever the request costs).
 ## The store
 
 Everything worth keeping goes in one folder, `~/YouTube_store` (or
-`$YOUTUBE_STORE`), for Claude Code and the web connector alike:
-
-```text
-~/YouTube_store/
-  settings.json              max_media_gb (5), min_free_gb (5)
-  gemini-requests.jsonl      every request's record, one per line
-  video_data/yt-VIDEO_ID/
-    info.json                title, channel, length, last use
-    media/                   video.* and audio.*
-    gemini/                  every answer, NAME.record.json beside it
-```
+`$YOUTUBE_STORE`), for Claude Code and the web connector alike. Its layout, file
+names, settings and commands are described in
+[`scripts/STORE_README.md`](scripts/STORE_README.md), which the skill writes into
+the store as `README.md` when it makes the store, and again whenever the
+skill's copy changes, so the folder itself says how to read it.
 
 Only the media and Gemini's answers are kept: captions and video details can be
 fetched again for free, and clips and stills are cut again in a second. Every
-answer is kept, one-off questions too, since each one was paid for. An answer
-cut off is kept as `NAME.partial`; a request that failed after reaching Gemini
-keeps only its record; `NAME.running` marks a request in progress, and a second,
-identical request waits for it and uses its answer (`--repeat` sends it anyway).
-Folders are named `yt-` and the ID, which is checked to be exactly 11
-characters of `A-Z a-z 0-9 _ -` before any path is made from it; the prefix
-keeps a name from starting with `-`, and IDs go after `--` on command lines.
-
-`scripts/store.py` lists, shows, reads and deletes:
-
-```sh
-python3 scripts/store.py list
-python3 scripts/store.py show -- VIDEO_ID
-python3 scripts/store.py read -- VIDEO_ID NAME
-python3 scripts/store.py delete [--video-only] -- VIDEO_ID
-python3 scripts/store.py delete-answer -- VIDEO_ID NAME
-```
+answer is kept, one-off questions too, since each one was paid for. A request
+identical to one in progress waits for it and uses its answer (`--repeat` sends
+it anyway). The video ID is checked to be exactly 11 characters of
+`A-Z a-z 0-9 _ -` before any path is made from it; the `yt-` prefix keeps a
+folder name from starting with `-`, and IDs go after `--` on command lines.
 
 Nothing is deleted on its own. Deleting a video removes its media and keeps its
 answers; `--video-only` keeps the audio too, which is enough for transcripts.

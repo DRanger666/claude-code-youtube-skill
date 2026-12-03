@@ -1,11 +1,56 @@
 ---
 name: work-with-youtube
-description: Work with YouTube in Claude Code using MCP captions and metadata first, saved Gemini material second, and new Gemini video requests only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
+description: Work with YouTube in Claude Code on the user's own Linux computer, using MCP captions and metadata first, saved Gemini material second, and new Gemini video requests only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
+compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send clips to Gemini through OpenRouter, read a key from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store. Everything it needs and writes is listed under Requirements in this file.
 ---
 
 # Work with YouTube
 
-For each video, use sources in this order and stop once the task is answered:
+## Requirements
+
+Everything this skill needs, and everything it writes, is listed here and only
+here; the web connector runs the same scripts on the same computer, so the same
+holds for it. Change this list whenever the skill's needs change.
+
+- **Where:** Claude Code on the user's own computer, running Linux. Not
+  claude.ai, the API, or any sandbox, which lack the programs, the keys and a
+  lasting home folder. The store needs a case-sensitive file system (IDs that
+  differ only in case are different videos) and uses `flock` locks.
+- **Programs:** `python3` 3.9 or later, standard library only; `yt-dlp` with
+  its JavaScript challenge solvers (`yt-dlp[default]`), installed with `uv
+  tool`, and `uv` itself, which upgrades yt-dlp when a download fails; `node`
+  on the PATH, which yt-dlp uses for YouTube's challenges; `ffmpeg` and
+  `ffprobe`; the YouTube MCP server, which `scripts/setup_youtube_mcp.sh`
+  installs with its own Node and registers in Claude Code.
+- **Network:** YouTube, for downloads and for the MCP server's YouTube Data
+  API calls; OpenRouter, for Gemini.
+- **Keys and accounts:** a YouTube Data API key, `YOUTUBE_API_KEY`, in the
+  `youtube` server's `env` in `~/.claude.json`; an OpenRouter key in
+  `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/openrouter.env` (mode `0600`),
+  or `OPENROUTER_API_KEY` in the environment. Every Gemini request is paid, and
+  OpenRouter refuses video while the balance is below $1.00.
+- **What it writes:**
+  - the store, `~/YouTube_store` (or `$YOUTUBE_STORE`), made on first use with
+    its `README.md` (the layout, rewritten when the skill's copy,
+    `scripts/STORE_README.md`, changes) and `settings.json`;
+  - in the store, each video's media and every Gemini answer and its record;
+  - clips and stills in the system's temporary folder, deleted after each
+    request;
+  - only where the user asks: a copy of an answer (`--output`) or a captions
+    transcript (`scripts/save_captions.mjs`);
+  - at setup only, `~/.claude/mcp-servers/youtube` and the `youtube` entry in
+    `~/.claude.json`.
+- **Disk:** kept media up to `max_media_gb` in the store's `settings.json`
+  (5 GB by default); a download never leaves less than `min_free_gb` free
+  (5 GB by default).
+
+If any of this is missing, as in a sandbox, do not run the scripts: use the
+YouTube MCP tools if they are there, and tell the user that the rest needs
+Claude Code on their own computer, with what is missing.
+
+## Sources, in order
+
+For each video, use these in order and stop once the task is answered:
 
 1. YouTube MCP captions and metadata.
 2. Saved Gemini material.
@@ -52,9 +97,9 @@ sh "${CLAUDE_SKILL_DIR}/scripts/setup_youtube_mcp.sh"
 ## Saved Gemini material: the store
 
 Every Gemini answer is saved in the store, `~/YouTube_store` (or
-`$YOUTUBE_STORE`), with the video's kept media, one folder per video. The store
-needs a case-sensitive file system, so it works on Linux only. Look there before
-any Gemini request (an ID goes after `--`, since one can start with `-`):
+`$YOUTUBE_STORE`), with the video's kept media, one folder per video; its
+`README.md` describes the layout. Look there before any Gemini request (an ID
+goes after `--`, since one can start with `-`):
 
 ```sh
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" list
@@ -150,9 +195,9 @@ first request on a long video in the background. A transcript needs only the
 audio, so a video whose video stream was deleted can still be transcribed.
 
 Kept media use disk until deleted: from 2.4 to 8.6 MB a minute of video so far.
-Before a download, its size is checked against two limits in the store's
-`settings.json`: 5 GB of kept media in all (`max_media_gb`), and 5 GB of disk
-left free (`min_free_gb`). Over the first, the request stops before downloading
+Before a download, its size is checked against the two disk limits
+(Requirements): kept media in all (`max_media_gb`), and disk left free
+(`min_free_gb`). Over the first, the request stops before downloading
 and lists the kept videos, least recently used first, with their sizes. Show
 the user that list and ask what to do; never choose for them. They can delete
 media:
@@ -235,8 +280,8 @@ overloaded or rate limited (429, 503) or unreachable, the script retries,
 waiting about 75 seconds in all between tries; since each refusal can take a
 minute, this can last several minutes. If it then reports "Gemini overloaded",
 try again a few minutes later. "OpenRouter balance too low" means the user must
-top up their OpenRouter balance (video needs at least $1.00 of it); other errors
-repeat, so change the request.
+top up their OpenRouter balance (see Requirements); other errors repeat, so
+change the request.
 
 Every request that reached Gemini has its record beside its answer
 (`NAME.record.json`), and every request, including one that never reached
@@ -264,9 +309,8 @@ succeeded.
 
 ## Keys
 
-Never display, log, or commit a key, and never ask the user to paste one. The
-OpenRouter key is in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/openrouter.env`.
-Do not run `claude mcp get youtube`, which prints `YOUTUBE_API_KEY`; use
+Never display, log, or commit a key, and never ask the user to paste one (where
+the keys are: Requirements). Do not run `claude mcp get youtube`, which prints `YOUTUBE_API_KEY`; use
 `claude mcp list`.
 
 ## Answering
