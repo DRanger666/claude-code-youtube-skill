@@ -37,8 +37,15 @@ cd claude-code-youtube-skill
 skill=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/work-with-youtube
 mkdir -p "$skill"
 cp -R SKILL.md scripts "$skill/"
+npm ci --prefix "$skill/scripts" --no-audit --no-fund
 sh "$skill/scripts/setup_youtube_mcp.sh"
 ```
+
+`npm ci` installs the one library `scripts/save_captions.mjs` uses,
+[youtubei.js](https://github.com/LuanRT/YouTube.js), at the exact versions in
+`scripts/package-lock.json`, in `scripts/node_modules` of the installed skill.
+The script asks YouTube for a video's details and captions with it; the skill
+does not use the MCP server's copy.
 
 Setup installs the pinned [YouTube MCP server](https://github.com/coyaSONG/youtube-mcp-server)
 (version 1.2.0, commit `06d5e7a`, Node v24.14.0) under

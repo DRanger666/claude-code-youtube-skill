@@ -2,8 +2,7 @@
 //   node save_captions.mjs VIDEO_ID           prints the language code
 //   node save_captions.mjs VIDEO_ID OUTPUT    saves a timestamped transcript
 import { writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PARAGRAPH_SECONDS = 60;
@@ -54,13 +53,23 @@ function clock(seconds) {
 
 let youtube;
 
-export async function videoInfo(videoId) {
-  if (!youtube) {
-    const config = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude');
-    const library = join(config, 'mcp-servers/youtube/app/node_modules/youtubei.js/dist/src/platform/node.js');
-    const { Innertube } = await import(library);
-    youtube = Innertube.create();
+// youtubei.js is the skill's own, pinned in package.json beside this script
+// and installed there with npm ci. It is loaded only here, on the first
+// request to YouTube, so the other functions work without it.
+async function library() {
+  try {
+    return await import('youtubei.js');
+  } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    throw new Error(`youtubei.js is not installed for this script; run: npm ci --prefix ${dirname(fileURLToPath(import.meta.url))}`);
   }
+}
+
+export async function videoInfo(videoId) {
+  // A session that failed to start is not kept: the connector is a
+  // long-running process, and the next call should try again.
+  youtube ??= library().then(({ Innertube }) => Innertube.create())
+    .catch((error) => { youtube = undefined; throw error; });
   return answered(await (await youtube).getBasicInfo(videoId, { client: 'ANDROID_VR' }));
 }
 

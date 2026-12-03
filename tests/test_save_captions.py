@@ -1,6 +1,7 @@
 import json
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -83,6 +84,62 @@ class AnsweredTests(unittest.TestCase):
     def test_an_ok_answer_without_a_title_or_without_a_status_is_an_error(self):
         self.assertIn("(OK)", call("answered", {"playability_status": {"status": "OK"}, "basic_info": {}})["error"])
         self.assertIn("(no status)", call("answered", {"basic_info": {"title": "A talk"}})["error"])
+
+
+class LibraryTests(unittest.TestCase):
+    """The script uses the skill's own youtubei.js, never the MCP server's."""
+
+    def test_the_library_is_pinned_exactly_and_the_lock_file_agrees(self):
+        package = json.loads((SCRIPT.parent / "package.json").read_text(encoding="utf-8"))
+        lock = json.loads((SCRIPT.parent / "package-lock.json").read_text(encoding="utf-8"))
+        self.assertEqual(list(package["dependencies"]), ["youtubei.js"])
+        version = package["dependencies"]["youtubei.js"]
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(lock["packages"]["node_modules/youtubei.js"]["version"], version)
+        self.assertEqual(lock["packages"][""]["dependencies"], package["dependencies"])
+
+    def test_the_script_does_not_reach_into_the_mcp_server(self):
+        self.assertNotIn("mcp-servers", SCRIPT.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_without_its_library_the_script_says_how_to_install_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / SCRIPT.name
+            shutil.copy(SCRIPT, copy)
+            result = subprocess.run(["node", str(copy), "aaaaaaaaaaa"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.strip(),
+                         f"youtubei.js is not installed for this script; run: npm ci --prefix {directory}")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_session_that_failed_to_start_is_tried_again_on_the_next_call(self):
+        fake = """
+let starts = 0;
+export const Innertube = { async create() {
+  starts += 1;
+  if (starts === 1) throw new Error('network down');
+  return { async getBasicInfo() {
+    return { playability_status: { status: 'OK' }, basic_info: { title: `started ${starts} times` } };
+  } };
+} };
+"""
+        caller = """
+const { videoInfo } = await import(process.argv[2]);
+for (let call = 0; call < 2; call += 1) {
+  try { console.log((await videoInfo('aaaaaaaaaaa')).basic_info.title); }
+  catch (error) { console.log(error.message); }
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            library = Path(directory) / "node_modules" / "youtubei.js"
+            library.mkdir(parents=True)
+            (library / "package.json").write_text('{"name": "youtubei.js", "type": "module", "main": "index.js"}')
+            (library / "index.js").write_text(fake)
+            copy = Path(directory) / SCRIPT.name
+            shutil.copy(SCRIPT, copy)
+            result = subprocess.run(["node", "--input-type=module", "-e", caller, "unused", str(copy)],
+                                    capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), ["network down", "started 2 times"])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

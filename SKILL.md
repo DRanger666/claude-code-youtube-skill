@@ -19,11 +19,15 @@ holds for it. Change this list whenever the skill's needs change.
 - **Programs:** `python3` 3.9 or later, standard library only; `yt-dlp` with
   its JavaScript challenge solvers (`yt-dlp[default]`), installed with `uv
   tool`, and `uv` itself, which upgrades yt-dlp when a download fails; `node`
-  on the PATH, which yt-dlp uses for YouTube's challenges; `ffmpeg` and
-  `ffprobe`; the YouTube MCP server, which `scripts/setup_youtube_mcp.sh`
-  installs with its own Node and registers in Claude Code.
-- **Network:** YouTube, for downloads and for the MCP server's YouTube Data
-  API calls; OpenRouter, for Gemini.
+  24 or later on the PATH, which yt-dlp uses for YouTube's challenges and
+  which runs `scripts/save_captions.mjs`; the youtubei.js library that script
+  uses, pinned in `scripts/package.json` and installed beside it with `npm
+  ci`; `ffmpeg` and `ffprobe`; the YouTube MCP server, which
+  `scripts/setup_youtube_mcp.sh` installs with its own Node and registers in
+  Claude Code.
+- **Network:** YouTube, for downloads, for a video's details and captions
+  (`scripts/save_captions.mjs`), and for the MCP server's YouTube Data API
+  calls; OpenRouter, for Gemini.
 - **Keys and accounts:** a YouTube Data API key, `YOUTUBE_API_KEY`, in the
   `youtube` server's `env` in `~/.claude.json`; an OpenRouter key in
   `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/openrouter.env` (mode `0600`),
@@ -38,6 +42,7 @@ holds for it. Change this list whenever the skill's needs change.
     request;
   - only where the user asks: a copy of an answer (`--output`) or a captions
     transcript (`scripts/save_captions.mjs`);
+  - at install only, `scripts/node_modules` in the installed skill;
   - at setup only, `~/.claude/mcp-servers/youtube` and the `youtube` entry in
     `~/.claude.json`.
 - **Disk:** kept media up to `max_media_gb` in the store's `settings.json`
@@ -67,8 +72,7 @@ the server can return a dubbed track, and with a language that has no track it
 silently returns a machine translation. Get the spoken language with:
 
 ```sh
-node="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/mcp-servers/youtube/runtime/bin/node"
-"$node" "${CLAUDE_SKILL_DIR}/scripts/save_captions.mjs" VIDEO_ID
+node "${CLAUDE_SKILL_DIR}/scripts/save_captions.mjs" VIDEO_ID
 ```
 
 Work from the spoken language even when it is not English. If the user wants
@@ -80,8 +84,7 @@ When the user wants a transcript kept, save it where they ask with the same
 script, which writes timestamped paragraphs and never translates:
 
 ```sh
-node="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/mcp-servers/youtube/runtime/bin/node"
-"$node" "${CLAUDE_SKILL_DIR}/scripts/save_captions.mjs" VIDEO_ID OUTPUT.md
+node "${CLAUDE_SKILL_DIR}/scripts/save_captions.mjs" VIDEO_ID OUTPUT.md
 ```
 
 If the script refuses, it names the captions that exist. Use a Gemini transcript,

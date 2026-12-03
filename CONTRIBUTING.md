@@ -12,6 +12,13 @@ removing code to guarding it.
   `request `, the error last), and the functions `save_captions.mjs` exports.
   Changing one means changing the connector too. Its startup check and
   `npm test` run this script's option parsing, so a mismatch shows there.
+- Dependencies run one way: the connector uses the skill, never the reverse.
+  Anything about YouTube, Gemini or the store belongs here, and the connector
+  calls it.
+- `save_captions.mjs` uses the skill's own youtubei.js, pinned exactly in
+  `scripts/package.json` and `scripts/package-lock.json`. Change the version
+  only on purpose, in a commit of its own, and check a video's details and
+  captions live afterwards: the script relies on youtubei.js's fields.
 
 One change per commit, with an imperative subject. For anything non-trivial, the
 message body says what changed, why, how it was validated, and its operational
