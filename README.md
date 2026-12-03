@@ -1,7 +1,7 @@
 # Claude Code YouTube Skill
 
-The `work-with-youtube` skill lets Claude Code read YouTube videos. It uses
-captions and metadata from a YouTube MCP server first, and asks Gemini, through
+The `work-with-youtube` skill lets Claude Code read YouTube videos. It reads a
+video's captions in the language spoken in it first, and asks Gemini, through
 OpenRouter, only about what captions cannot supply, such as a slide, a board,
 or a video with no captions.
 
@@ -38,25 +38,40 @@ skill=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/work-with-youtube
 mkdir -p "$skill"
 cp -R SKILL.md scripts "$skill/"
 npm ci --prefix "$skill/scripts" --no-audit --no-fund
-sh "$skill/scripts/setup_youtube_mcp.sh"
 ```
 
 `npm ci` installs the one library `scripts/youtube_video.mjs` uses,
 [youtubei.js](https://github.com/LuanRT/YouTube.js), at the exact versions in
 `scripts/package-lock.json`, in `scripts/node_modules` of the installed skill.
-The script asks YouTube for a video's details and captions with it; the skill
-does not use the MCP server's copy.
+The script asks YouTube for a video's details and captions with it.
 
-Setup installs the pinned [YouTube MCP server](https://github.com/coyaSONG/youtube-mcp-server)
-(version 1.2.0, commit `06d5e7a`, Node v24.14.0) under
-`~/.claude/mcp-servers/youtube` and registers it at user scope. Exit and resume
-the session to load it.
+### Optional: the YouTube MCP server
+
+For searching YouTube, and for statistics and comments, which need a YouTube
+Data API key, the skill can use a
+[YouTube MCP server](https://github.com/coyaSONG/youtube-mcp-server):
+
+```sh
+sh "$skill/scripts/setup_youtube_mcp.sh"
+```
+
+It installs the pinned server (version 1.2.0, commit `06d5e7a`, Node v24.14.0)
+under `~/.claude/mcp-servers/youtube` and registers it at user scope. Exit and
+resume the session to load it. Its `YOUTUBE_API_KEY` goes in the `env` block of
+the `youtube` server in `~/.claude.json`; edit the file directly, because
+`claude mcp add --env` would put the key in a command line.
+
+The skill reads no captions through this server, though it once did. Its
+caption tools pick the track in their own way: with no language a dubbed
+video's track can come back in another language, and with a language that has
+no track YouTube's machine translation comes back, unmarked. They
+also take a reply from YouTube that lacks the video, as when YouTube asks the
+client to sign in, for a video without captions; on 2026-12-03 the same flaw
+in this skill's own script sent Claude to pay Gemini for a transcript the
+captions already gave. The skill's `scripts/youtube_video.mjs` fixes both, so
+captions come from it alone, in Claude Code and in the web connector alike.
 
 ## Keys
-
-`YOUTUBE_API_KEY` goes in the `env` block of the `youtube` server in
-`~/.claude.json`. Edit the file directly, because `claude mcp add --env` would
-put the key in a command line.
 
 Gemini is reached through [OpenRouter](https://openrouter.ai), with one key in
 `~/.claude/secrets/openrouter.env`, mode `0600`:

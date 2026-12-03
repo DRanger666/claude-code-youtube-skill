@@ -1,6 +1,6 @@
 ---
 name: work-with-youtube
-description: Work with YouTube in Claude Code on the user's own Linux computer, using MCP captions and metadata first, saved Gemini material second, and new Gemini video requests only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
+description: Work with YouTube in Claude Code on the user's own Linux computer, using the video's captions first, saved Gemini material second, and new Gemini video requests only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
 compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send clips to Gemini through OpenRouter, read a key from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store. Everything it needs and writes is listed under Requirements in this file.
 ---
 
@@ -22,17 +22,19 @@ holds for it. Change this list whenever the skill's needs change.
   24 or later on the PATH, which yt-dlp uses for YouTube's challenges and
   which runs `scripts/youtube_video.mjs`; the youtubei.js library that script
   uses, pinned in `scripts/package.json` and installed beside it with `npm
-  ci`; `ffmpeg` and `ffprobe`; the YouTube MCP server, which
+  ci`; `ffmpeg` and `ffprobe`. Optional: the YouTube MCP server, which
   `scripts/setup_youtube_mcp.sh` installs with its own Node and registers in
-  Claude Code.
+  Claude Code, for searching YouTube and for statistics and comments; the
+  skill reads no captions through it.
 - **Network:** YouTube, for downloads, for a video's details and captions
   (`scripts/youtube_video.mjs`), and for the MCP server's YouTube Data API
   calls; OpenRouter, for Gemini.
-- **Keys and accounts:** a YouTube Data API key, `YOUTUBE_API_KEY`, in the
-  `youtube` server's `env` in `~/.claude.json`; an OpenRouter key in
+- **Keys and accounts:** an OpenRouter key in
   `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/openrouter.env` (mode `0600`),
   or `OPENROUTER_API_KEY` in the environment. Every Gemini request is paid, and
-  OpenRouter refuses video while the balance is below $1.00.
+  OpenRouter refuses video while the balance is below $1.00. Only for the
+  optional MCP server: a YouTube Data API key, `YOUTUBE_API_KEY`, in the
+  `youtube` server's `env` in `~/.claude.json`.
 - **What it writes:**
   - the store, `~/YouTube_store` (or `$YOUTUBE_STORE`), made on first use with
     its `README.md` (the layout, rewritten when the skill's copy,
@@ -43,56 +45,79 @@ holds for it. Change this list whenever the skill's needs change.
   - only where the user asks: a copy of an answer (`--output`) or a captions
     transcript (`scripts/youtube_video.mjs`);
   - at install only, `scripts/node_modules` in the installed skill;
-  - at setup only, `~/.claude/mcp-servers/youtube` and the `youtube` entry in
-    `~/.claude.json`.
+  - at setup of the optional MCP server only, `~/.claude/mcp-servers/youtube`
+    and the `youtube` entry in `~/.claude.json`.
 - **Disk:** kept media up to `max_media_gb` in the store's `settings.json`
   (5 GB by default); a download never leaves less than `min_free_gb` free
   (5 GB by default).
 
-If any of this is missing, as in a sandbox, do not run the scripts: use the
-YouTube MCP tools if they are there, and tell the user that the rest needs
-Claude Code on their own computer, with what is missing.
+If any of this is missing, as in a sandbox, do not run the scripts: tell the
+user that this skill needs Claude Code on their own computer, and what is
+missing.
 
 ## Sources, in order
 
 For each video, use these in order and stop once the task is answered:
 
-1. YouTube MCP captions and metadata.
+1. The video's captions, in the language spoken in it.
 2. Saved Gemini material.
 3. A new Gemini request, only for what is still missing.
 
-## YouTube MCP
+## A video's details and captions
 
-Use the native `mcp__youtube__*` tools, loading them with ToolSearch if they are
-deferred. Prefer focused reads: `enhanced-transcript` with `filters.timeRange`
-(seconds) reads part of a video, and `filters.search` finds a phrase.
-
-Always pass `language`, set to the language spoken in the video. With no language
-the server can return a dubbed track, and with a language that has no track it
-silently returns a machine translation. Get the spoken language, in the
-"Spoken-language captions" line of the video's details, with:
+All of the skill's reading from YouTube goes through one script. When a video
+first comes up, get its details and what the store has for it, once; there is
+no need to ask again for the same video:
 
 ```sh
 node "${CLAUDE_SKILL_DIR}/scripts/youtube_video.mjs" details VIDEO
+python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" brief -- VIDEO_ID
 ```
 
-Work from the spoken language even when it is not English. If the user wants
-another language, translate from those captions yourself rather than asking
-YouTube for a translation.
+`VIDEO` is a link or an ID. The details give the title, channel, length, the
+captions in the language spoken in the video ("Spoken-language captions"),
+and the link. Read the captions for the part you need, in seconds from the
+start of the video, `[start, end)`; leave both out for the whole video, which
+is long for a talk:
+
+```sh
+node "${CLAUDE_SKILL_DIR}/scripts/youtube_video.mjs" captions VIDEO --start 60 --end 180
+```
+
+They come as paragraphs, each starting with a timestamped link to cite. They
+are always in the spoken language, never a translation: if the user wants
+another language, translate them yourself.
+
+Tell these answers apart:
+
+- An error saying it "says nothing about" the captions means YouTube's reply
+  was incomplete, not that the video lacks captions. Try again in a minute,
+  and tell the user if it keeps happening. Never treat it as a video without
+  captions, and never ask Gemini for the speech because of it.
+- "no usable captions" in the details is YouTube's answer about the video: it
+  has no captions, or none in the spoken language (the reason names the
+  captions it has), or it does not report its spoken language and has several.
+  Then Gemini can transcribe it (below); when other captions exist, ask the
+  user whether to use them instead.
+- "No captions from S to E seconds" means that range lies outside the
+  captions; the message says where they are.
 
 Captions can be fetched again at no cost, so do not store them for later use.
-When the user wants a transcript kept, save it where they ask with the same
-script, which writes timestamped paragraphs and never translates:
+When the user wants a transcript kept, save it where they ask:
 
 ```sh
 node "${CLAUDE_SKILL_DIR}/scripts/youtube_video.mjs" captions VIDEO --output OUTPUT.md
 ```
 
-If the script refuses, it names the captions that exist. Use a Gemini transcript,
-or ask the user which captions to use.
-
-If the tools are absent, get the user's permission, run this, and ask them to
-exit and resume the session:
+Do not read captions through the YouTube MCP server's tools
+(`get-video-transcript`, `enhanced-transcript`, `get-key-moments`,
+`get-segmented-transcript`, `research-video`, `research-videos`): they choose
+the caption track differently, can return a dubbed track or a machine
+translation, and report "no caption tracks" when YouTube's reply lacks the
+video. If the server is set up, use it only for what the script does not do:
+searching YouTube, and statistics and comments. Setting it up is optional and
+changes the user's Claude Code configuration, so do it only with the user's
+permission, then ask them to exit and resume the session:
 
 ```sh
 sh "${CLAUDE_SKILL_DIR}/scripts/setup_youtube_mcp.sh"
@@ -102,8 +127,9 @@ sh "${CLAUDE_SKILL_DIR}/scripts/setup_youtube_mcp.sh"
 
 Every Gemini answer is saved in the store, `~/YouTube_store` (or
 `$YOUTUBE_STORE`), with the video's kept media, one folder per video; its
-`README.md` describes the layout. Look there before any Gemini request (an ID
-goes after `--`, since one can start with `-`):
+`README.md` describes the layout. `brief`, run when the video first came up,
+says whether anything saved may cover the need; look closer before any Gemini
+request (an ID goes after `--`, since one can start with `-`):
 
 ```sh
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" list
