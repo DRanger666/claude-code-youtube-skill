@@ -268,6 +268,33 @@ tail -n 10 ~/YouTube_store/gemini-requests.jsonl \
   | jq -c '{id, outcome, finish_reason, usage: .usage | {prompt_tokens, completion_tokens, cost}}'
 ```
 
+Every request to YouTube for a video's details or captions is recorded too,
+as one JSON line in the store's `youtube-requests.jsonl` (mode `0600`), by
+`scripts/youtube_video.mjs`, which Claude Code and the connector both use.
+Captions take two requests: `video` (the details and the list of caption
+tracks) and `captions` (the chosen track's file); a process's first request
+also starts a `session`. A record holds the command's `id` (shared by its
+requests), the time, the request, the command, the video, who asked and how
+long it took; its `outcome`: `ok`, `incomplete` (YouTube replied, but the reply
+fails the checks, such as a reply without the video or a caption file without
+text) or `error` (no usable reply), with the error; for `video`, the HTTP
+status, YouTube's `status` and `reason`, the title, length, spoken language,
+the caption tracks listed and the one chosen; for `captions`, the track, the
+HTTP status, the size and how many caption lines had text. YouTube's whole
+reply to a request that was not ok is kept in `youtube-replies/` (mode
+`0600`), and `reply` names its file; a reply that was ok is not kept, since it
+is large and its record holds what was read from it. Recording never stops a
+request: if the store cannot be written, a warning says the record is
+missing. For example, every request that was not ok:
+
+```sh
+jq -c 'select(.outcome != "ok") | {time, request, video, outcome, status, reason, error, reply}' \
+  ~/YouTube_store/youtube-requests.jsonl
+```
+
+The downloads that Gemini requests need are not in this file: each Gemini
+record says whether its media was downloaded, with the yt-dlp version.
+
 ## Development
 
 ```sh

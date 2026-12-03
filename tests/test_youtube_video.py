@@ -1,5 +1,6 @@
 import http.server
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -133,10 +134,15 @@ def caption_file(*pairs):
 
 
 class CaptionServer(http.server.BaseHTTPRequestHandler):
+    """Serves caption files by path, and the stand-in's replies about videos
+    at /youtubei/v1/player?id=ID, as YouTube's player endpoint would."""
     files = {}
+    videos = {}
 
     def do_GET(self):
-        body = self.files[self.path.split("?")[0]].encode()
+        path, _, query = self.path.partition("?")
+        body = (json.dumps(self.videos[query.removeprefix("id=")]) if path == "/youtubei/v1/player"
+                else self.files[path]).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -146,10 +152,25 @@ class CaptionServer(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def in_store(folder):
+    """The environment for a script whose store is folder, never the user's."""
+    return {**os.environ, "YOUTUBE_STORE": str(folder)}
+
+
+def recorded(store):
+    try:
+        lines = (store / "youtube-requests.jsonl").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    return [json.loads(line) for line in lines]
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class CommandTests(unittest.TestCase):
     """The command line, end to end, against a stand-in youtubei.js and a
-    local server for the caption files: nothing reaches YouTube."""
+    local server for YouTube's replies and the caption files: nothing reaches
+    YouTube. Like youtubei.js, the stand-in fetches the reply about a video
+    through the fetch it was given."""
 
     def setUp(self):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CaptionServer)
@@ -170,7 +191,7 @@ class CommandTests(unittest.TestCase):
                     "basic_info": {"title": title, "author": "A channel", "duration": 125},
                     "captions": {"caption_tracks": tracks}, "streaming_data": {"adaptive_formats": audio}}
 
-        infos = {
+        CaptionServer.videos = {
             "talkTalkTa1": video("A talk", "/talk"),
             "silentVide1": video("A silent video"),
             "emptyTrack1": video("A video with an empty track", "/empty"),
@@ -185,13 +206,16 @@ class CommandTests(unittest.TestCase):
         library.mkdir(parents=True)
         (library / "package.json").write_text('{"name": "youtubei.js", "type": "module", "main": "index.js"}')
         (library / "index.js").write_text(
-            f"const infos = {json.dumps(infos)};\n"
-            "export const Innertube = { async create() { return { async getBasicInfo(id) "
-            "{ return structuredClone(infos[id]); } }; } };\n")
+            "export const Innertube = { async create({ fetch }) { return { async getBasicInfo(id) {\n"
+            f"  const response = await fetch(new Request('{base}/youtubei/v1/player?id=' + id));\n"
+            "  return JSON.parse(await response.text());\n"
+            "} }; } };\n")
         shutil.copy(SCRIPT, self.folder / SCRIPT.name)
+        self.store = self.folder / "store"
 
-    def run_script(self, *arguments):
-        return subprocess.run(["node", str(self.folder / SCRIPT.name), *arguments], capture_output=True, text=True)
+    def run_script(self, *arguments, env=None):
+        return subprocess.run(["node", str(self.folder / SCRIPT.name), *arguments], capture_output=True, text=True,
+                              env=env or in_store(self.store))
 
     def test_details_name_the_video_and_its_captions(self):
         result = self.run_script("details", "https://youtu.be/talkTalkTa1?t=5")
@@ -240,6 +264,69 @@ class CommandTests(unittest.TestCase):
         ]:
             result = self.run_script(*arguments)
             self.assertEqual((result.returncode, result.stderr.splitlines()[0]), (code, message), arguments)
+        self.assertEqual(recorded(self.store), [])
+
+    def test_every_request_is_recorded_and_a_good_reply_is_not_kept(self):
+        self.run_script("details", "talkTalkTa1")
+        self.run_script("captions", "talkTalkTa1", "--start", "60")
+        # Each run is a new process, which starts its own session first.
+        first, details, second, video, captions = recorded(self.store)
+        self.assertEqual([(line["request"], line["outcome"], line["command"]) for line in (first, second)],
+                         [("session", "ok", "details"), ("session", "ok", "captions")])
+        self.assertEqual({key: details[key] for key in ("request", "command", "video", "caller", "outcome", "http_status",
+                                                        "status", "reason", "title", "length", "spoken_language",
+                                                        "tracks", "captions")},
+                         {"request": "video", "command": "details", "video": "talkTalkTa1", "caller": "claude-code",
+                          "outcome": "ok", "http_status": 200, "status": "OK", "reason": None, "title": "A talk",
+                          "length": 125, "spoken_language": "en", "captions": "en",
+                          "tracks": [{"language": "en", "kind": "asr", "name": "English (auto-generated)"}]})
+        # A command's two requests share its ID; the second gets the caption file.
+        self.assertEqual((video["request"], captions["request"]), ("video", "captions"))
+        self.assertEqual(video["id"], captions["id"])
+        self.assertNotEqual(video["id"], details["id"])
+        self.assertEqual({key: captions[key] for key in ("outcome", "track", "http_status", "lines")},
+                         {"outcome": "ok", "track": {"language": "en", "kind": "asr"}, "http_status": 200, "lines": 3})
+        self.assertRegex(video["id"], r"^\d{8}T\d{6}Z-[0-9a-f]{4}$")
+        for line in (details, video, captions):
+            self.assertNotIn("reply", line)
+            self.assertIsInstance(line["seconds"], (int, float))
+        self.assertFalse((self.store / "youtube-replies").exists())
+
+    def test_a_reply_without_the_video_is_recorded_with_its_reason_and_kept_whole(self):
+        self.run_script("details", "signInVide1")
+        line = recorded(self.store)[-1]
+        self.assertEqual({key: line[key] for key in ("request", "outcome", "status", "reason", "title", "tracks")},
+                         {"request": "video", "outcome": "incomplete", "status": "LOGIN_REQUIRED",
+                          "reason": "Sign in to confirm you're not a bot", "title": None, "tracks": []})
+        self.assertNotIn("captions", line)
+        reply = Path(line["reply"])
+        self.assertEqual(reply.parent, self.store / "youtube-replies")
+        self.assertEqual(reply.name, f"{line['id']}_signInVide1_video.json")
+        self.assertEqual(json.loads(reply.read_text()), CaptionServer.videos["signInVide1"])
+
+    def test_an_empty_caption_file_is_recorded_and_kept(self):
+        self.run_script("captions", "emptyTrack1")
+        video, captions = recorded(self.store)[-2:]
+        self.assertEqual((video["outcome"], captions["outcome"], captions["bytes"]), ("ok", "incomplete", 0))
+        self.assertEqual(Path(captions["reply"]).name, f"{captions['id']}_emptyTrack1_captions.txt")
+        self.assertEqual(Path(captions["reply"]).read_text(), "")
+
+    def test_a_store_that_cannot_be_written_does_not_stop_the_captions(self):
+        blocked = self.folder / "a file, not a folder"
+        blocked.write_text("")
+        result = self.run_script("details", "talkTalkTa1", env=in_store(blocked))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Title: A talk", result.stdout)
+        self.assertIn(f"This request to YouTube could not be recorded in {blocked}", result.stderr)
+
+    def test_the_caller_is_recorded(self):
+        caller = """
+const { captions } = await import(process.argv[2]);
+await captions('talkTalkTa1', 0, 30, { caller: 'connector' });
+"""
+        subprocess.run(["node", "--input-type=module", "-e", caller, "unused", str(self.folder / SCRIPT.name)],
+                       capture_output=True, text=True, check=True, env=in_store(self.store))
+        self.assertEqual({line["caller"] for line in recorded(self.store)}, {"connector"})
 
 
 class LibraryTests(unittest.TestCase):
@@ -262,7 +349,8 @@ class LibraryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / SCRIPT.name
             shutil.copy(SCRIPT, copy)
-            result = subprocess.run(["node", str(copy), "details", "aaaaaaaaaaa"], capture_output=True, text=True)
+            result = subprocess.run(["node", str(copy), "details", "aaaaaaaaaaa"], capture_output=True, text=True,
+                                    env=in_store(Path(directory) / "store"))
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr.strip(),
                          f"youtubei.js is not installed for this script; run: npm ci --prefix {directory}")
@@ -293,9 +381,13 @@ for (let call = 0; call < 2; call += 1) {
             (library / "index.js").write_text(fake)
             copy = Path(directory) / SCRIPT.name
             shutil.copy(SCRIPT, copy)
+            store = Path(directory) / "store"
             result = subprocess.run(["node", "--input-type=module", "-e", caller, "unused", str(copy)],
-                                    capture_output=True, text=True, check=True)
+                                    capture_output=True, text=True, check=True, env=in_store(store))
+            lines = recorded(store)
         self.assertEqual(result.stdout.splitlines(), ["network down", "started 2 times"])
+        self.assertEqual([(line["request"], line["outcome"], line.get("error")) for line in lines],
+                         [("session", "error", "network down"), ("session", "ok", None), ("video", "ok", None)])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

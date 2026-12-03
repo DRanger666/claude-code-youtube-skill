@@ -1,7 +1,8 @@
 # YouTube store
 
 The work-with-youtube skill keeps here what took money or time to get: each
-YouTube video's downloaded media and every answer Gemini gave about it. The
+YouTube video's downloaded media and every answer Gemini gave about it. It
+also records every request it makes to Gemini and to YouTube. The
 skill writes this file and rewrites it when its own copy changes, so edits made
 here are lost; the copy is `scripts/STORE_README.md` in the skill.
 
@@ -10,6 +11,8 @@ YouTube_store/
   README.md                  this file
   settings.json              the disk limits, which you can change
   gemini-requests.jsonl      every Gemini request, one JSON record per line
+  youtube-requests.jsonl     every request to YouTube, one JSON record per line
+  youtube-replies/           YouTube's whole reply to each request that was not ok
   video_data/
     yt-VIDEO_ID/             one folder per video
       info.json              title, channel, length, and when it was last used
@@ -37,6 +40,18 @@ stills_TIMESs_ID.md               an answer about the frames at those times
 
 A request that failed after reaching Gemini leaves only `NAME.record.json`.
 Answers imported from earlier versions say so in their records.
+
+Getting a video's captions takes two requests to YouTube: `video`, whose
+reply gives the video's details and the list of its caption tracks, and
+`captions`, which fetches the chosen track's file; a process's first request
+also starts a `session`. Each request gets a line in `youtube-requests.jsonl`
+with its outcome: `ok`; `incomplete`, when YouTube replied but the reply fails
+the skill's checks, such as a reply without the video (its `status` and
+`reason` say why YouTube sent it) or a caption file without text; or `error`,
+when there was no usable reply. The requests of one command share an `id`.
+The reply to a request that was not ok is kept whole in `youtube-replies/`,
+named by the `id`, the video and the request, and its line's `reply` names the
+file; a reply that was ok is not kept.
 
 `settings.json`:
 

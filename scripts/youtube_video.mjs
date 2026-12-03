@@ -3,8 +3,12 @@
 // through this script only, so that they give the same answers.
 //   node youtube_video.mjs details VIDEO
 //   node youtube_video.mjs captions VIDEO [--start S] [--end S] [--output FILE]
-import { writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+// Every request it makes to YouTube is recorded in the store (see record).
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -87,6 +91,79 @@ function clock(seconds) {
   return `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
 }
 
+// Every request to YouTube is recorded, as every Gemini request is, so that
+// when a reply is wrong we can see what YouTube said rather than guess. Seen
+// on 2026-12-03: a reply without the video, whose status and reason were
+// never read, left only guesses at why YouTube had sent it.
+//
+// youtube-requests.jsonl, at the top of the store beside
+// gemini-requests.jsonl, gets one line per request, whatever its outcome:
+// ok, incomplete (YouTube replied, but the reply fails our checks) or error
+// (no usable reply). The whole reply of a request that was not ok is kept in
+// youtube-replies/, and its line names the file; a reply that passed is not
+// kept, since it is large and its line holds what we read from it. The store
+// is ~/YouTube_store, or $YOUTUBE_STORE, as in store.py.
+export function storeRoot() {
+  const path = process.env.YOUTUBE_STORE || '~/YouTube_store';
+  return path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path;
+}
+
+export const requestsFile = () => join(storeRoot(), 'youtube-requests.jsonl');
+const repliesFolder = () => join(storeRoot(), 'youtube-replies');
+
+// A command's requests share its ID: a UTC time and 4 random hex digits, as
+// for Gemini requests. caller is who asked: claude-code or connector.
+export function newRequest(command, video, caller = 'claude-code') {
+  const time = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  return { id: `${time}-${randomBytes(2).toString('hex')}`, command, video, caller };
+}
+
+function isJson(text) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A failure to record is reported but does not fail the request: the
+// captions are still right, and the warning says the record is missing.
+function record(request, name, started, facts, body) {
+  const entry = {
+    id: request.id, time: started.toISOString(), request: name, command: request.command,
+    video: request.video, caller: request.caller, seconds: Math.round((Date.now() - started) / 100) / 10, ...facts,
+  };
+  try {
+    if (entry.outcome !== 'ok' && body !== undefined) {
+      mkdirSync(repliesFolder(), { recursive: true });
+      entry.reply = join(repliesFolder(), `${request.id}_${request.video}_${name}.${isJson(body) ? 'json' : 'txt'}`);
+      writeFileSync(entry.reply, body, { mode: 0o600 });
+    }
+    mkdirSync(storeRoot(), { recursive: true });
+    // One write to a file opened for appending lands whole, so Claude Code
+    // and the connector writing at once do not mix lines.
+    appendFileSync(requestsFile(), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  } catch (error) {
+    console.error(`This request to YouTube could not be recorded in ${storeRoot()}: ${error.message}`);
+  }
+}
+
+// youtubei.js parses YouTube's reply about a video and drops the text, so the
+// session fetches through this, which keeps the reply to the request that is
+// waiting for it (videoInfo runs it inside pending).
+const pending = new AsyncLocalStorage();
+
+async function keepingFetch(input, init) {
+  const response = await fetch(input, init);
+  const reply = pending.getStore();
+  if (reply && new URL(input.url ?? String(input)).pathname.endsWith('/player')) {
+    reply.http_status = response.status;
+    reply.body = await response.clone().text();
+  }
+  return response;
+}
+
 let youtube;
 
 // youtubei.js is the skill's own, pinned in package.json beside this script
@@ -101,12 +178,68 @@ async function library() {
   }
 }
 
-export async function videoInfo(id) {
+// Starting a session is a request to YouTube too, made once per process.
+function session(request) {
   // A session that failed to start is not kept: the connector is a
   // long-running process, and the next call should try again.
-  youtube ??= library().then(({ Innertube }) => Innertube.create())
-    .catch((error) => { youtube = undefined; throw error; });
-  return answered(await (await youtube).getBasicInfo(id, { client: 'ANDROID_VR' }));
+  youtube ??= library().then(async ({ Innertube }) => {
+    const started = new Date();
+    try {
+      const created = await Innertube.create({ fetch: keepingFetch });
+      record(request, 'session', started, { outcome: 'ok' });
+      return created;
+    } catch (error) {
+      record(request, 'session', started, { outcome: 'error', error: error.message });
+      throw error;
+    }
+  }).catch((error) => { youtube = undefined; throw error; });
+  return youtube;
+}
+
+// What a reply about a video says, for its record.
+function videoFacts(info) {
+  const facts = {
+    status: info.playability_status?.status ?? null,
+    reason: info.playability_status?.reason ?? null,
+    title: info.basic_info?.title ?? null,
+    length: info.basic_info?.duration ?? null,
+    spoken_language: (info.streaming_data?.adaptive_formats ?? []).find((format) => format.is_original && format.language)?.language ?? null,
+    tracks: (info.captions?.caption_tracks ?? []).map((track) => ({
+      language: track.language_code, kind: track.kind ?? 'uploaded', name: track.name?.text ?? null,
+    })),
+  };
+  if (facts.status === 'OK' && facts.title) {
+    try {
+      facts.captions = trackFor(info).language_code;
+    } catch (error) {
+      facts.captions = `no usable captions: ${error.message}`;
+    }
+  }
+  return facts;
+}
+
+// The first of the two requests for captions: YouTube's reply about the
+// video, with its details and the list of its caption tracks, but no text.
+export async function videoInfo(id, request = newRequest('info', id)) {
+  const youtube = await session(request);
+  const reply = {};
+  const started = new Date();
+  let info;
+  try {
+    info = await pending.run(reply, () => youtube.getBasicInfo(id, { client: 'ANDROID_VR' }));
+  } catch (error) {
+    record(request, 'video', started, { outcome: 'error', http_status: reply.http_status ?? null, error: error.message }, reply.body);
+    throw error;
+  }
+  const facts = { http_status: reply.http_status ?? null, ...videoFacts(info) };
+  try {
+    answered(info);
+  } catch (error) {
+    record(request, 'video', started, { outcome: 'incomplete', ...facts, error: error.message }, reply.body);
+    throw error;
+  }
+  record(request, 'video', started, { outcome: 'ok', ...facts });
+  return info;
 }
 
 // YouTube sometimes answers without the video: no title, no length, no
@@ -131,15 +264,39 @@ export function trackFor(info) {
   );
 }
 
-// The track's caption events. A track YouTube lists but sends without any
-// text is an error, never a video without captions: the track's presence
-// says the captions exist, so the reply, not the video, is at fault.
-export async function captionEvents(track) {
+// The second request: the track's caption events. A track YouTube lists but
+// sends without any text is an error, never a video without captions: the
+// track's presence says the captions exist, so the reply, not the video, is
+// at fault.
+export async function captionEvents(track, request = newRequest('captions', null)) {
   const url = new URL(track.base_url);
   url.searchParams.set('fmt', 'json3');
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Caption request failed with HTTP ${response.status}`);
-  return withText(track, await response.text());
+  const facts = { track: { language: track.language_code, kind: track.kind ?? 'uploaded' } };
+  const started = new Date();
+  let response;
+  let body;
+  try {
+    response = await fetch(url);
+    body = await response.text();
+  } catch (error) {
+    record(request, 'captions', started, { outcome: 'error', ...facts, error: error.message });
+    throw error;
+  }
+  Object.assign(facts, { http_status: response.status, bytes: Buffer.byteLength(body) });
+  if (!response.ok) {
+    const error = new Error(`Caption request failed with HTTP ${response.status}`);
+    record(request, 'captions', started, { outcome: 'error', ...facts, error: error.message }, body);
+    throw error;
+  }
+  let events;
+  try {
+    events = withText(track, body);
+  } catch (error) {
+    record(request, 'captions', started, { outcome: 'incomplete', ...facts, error: error.message }, body);
+    throw error;
+  }
+  record(request, 'captions', started, { outcome: 'ok', ...facts, lines: events.filter(eventText).length });
+  return events;
 }
 
 export function withText(track, body) {
@@ -174,9 +331,10 @@ function checkRange(start, end) {
 // The video's details and which captions it has in the spoken language, as
 // lines of text. When YouTube's reply lacks the video, this is an error
 // (see answered); "no usable captions" is said only of a video YouTube gave.
-export async function videoDetails(video) {
+// caller is recorded with the request.
+export async function videoDetails(video, { caller } = {}) {
   const id = requireVideoId(video);
-  const info = await videoInfo(id);
+  const info = await videoInfo(id, newRequest('details', id, caller));
   let captions;
   try {
     const track = trackFor(info);
@@ -195,13 +353,15 @@ export async function videoDetails(video) {
 }
 
 // The captions in the spoken language as timestamped paragraphs, for
-// [start, end) in seconds or the whole video.
-export async function captions(video, start, end) {
+// [start, end) in seconds or the whole video. caller is recorded with the
+// requests.
+export async function captions(video, start, end, { caller } = {}) {
   const id = requireVideoId(video);
   checkRange(start, end);
-  const info = await videoInfo(id);
+  const request = newRequest('captions', id, caller);
+  const info = await videoInfo(id, request);
   const track = trackFor(info);
-  const all = await captionEvents(track);
+  const all = await captionEvents(track, request);
   const events = eventsInRange(all, start, end).filter(eventText);
   if (events.length === 0) {
     const times = all.filter(eventText).map((event) => Math.floor((event.tStartMs ?? 0) / 1000));

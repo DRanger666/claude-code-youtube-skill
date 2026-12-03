@@ -40,6 +40,8 @@ holds for it. Change this list whenever the skill's needs change.
     its `README.md` (the layout, rewritten when the skill's copy,
     `scripts/STORE_README.md`, changes) and `settings.json`;
   - in the store, each video's media and every Gemini answer and its record;
+    a line for every request to Gemini and to YouTube; YouTube's whole reply
+    to each request that was not ok;
   - clips and stills in the system's temporary folder, deleted after each
     request;
   - only where the user asks: a copy of an answer (`--output`) or a captions
@@ -93,7 +95,10 @@ Tell these answers apart:
 - An error saying it "says nothing about" the captions means YouTube's reply
   was incomplete, not that the video lacks captions. Try again in a minute,
   and tell the user if it keeps happening. Never treat it as a video without
-  captions, and never ask Gemini for the speech because of it.
+  captions, and never ask Gemini for the speech because of it. Every request
+  to YouTube is recorded in the store's `youtube-requests.jsonl`, and the
+  whole reply to one that was not ok in `youtube-replies/` (the store's
+  `README.md` describes them): read them when the user asks why.
 - "no usable captions" in the details is YouTube's answer about the video: it
   has no captions, or none in the spoken language (the reason names the
   captions it has), or it does not report its spoken language and has several.
