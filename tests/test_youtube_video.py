@@ -218,7 +218,8 @@ class CommandTests(unittest.TestCase):
         (library / "package.json").write_text('{"name": "youtubei.js", "type": "module", "main": "index.js"}')
         # Like youtubei.js, the stand-in reads the session from the cache it is
         # given, and starts a new one, with a new visitor ID, only when the
-        # cache has none.
+        # cache has none; and it keeps the player script under its version,
+        # here 0000beef, if the cache lacks it.
         (library / "index.js").write_text(
             "export const Innertube = { async create({ fetch, cache }) {\n"
             "  let data = await cache.get('innertube_session_data');\n"
@@ -226,6 +227,7 @@ class CommandTests(unittest.TestCase):
             "    data = new TextEncoder().encode('visitor ' + Math.random()).buffer;\n"
             "    await cache.set('innertube_session_data', data);\n"
             "  }\n"
+            "  if (!await cache.get('0000beef')) await cache.set('0000beef', new TextEncoder().encode('player').buffer);\n"
             "  const visitorData = new TextDecoder().decode(data);\n"
             "  return { session: { context: { client: { visitorData } } }, async getBasicInfo(id) {\n"
             f"    const response = await fetch(new Request('{base}/youtubei/v1/player?id=' + id));\n"
@@ -342,9 +344,23 @@ class CommandTests(unittest.TestCase):
         self.assertEqual([line["session"] for line in sessions], ["new", "kept"])
         self.assertEqual(len({line["visitor"] for line in sessions}), 1)
         folder = self.store / "youtube-session"
-        self.assertEqual([path.name for path in folder.iterdir()], ["innertube_session_data"])
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["0000beef", "innertube_session_data"])
         self.assertEqual((folder.stat().st_mode & 0o777, (folder / "innertube_session_data").stat().st_mode & 0o777),
                          (0o700, 0o600))
+
+    def test_a_new_player_script_replaces_all_but_the_newest_older_ones(self):
+        folder = self.store / "youtube-session"
+        folder.mkdir(parents=True)
+        others = ["youtubei_oauth_credentials", "notes.txt", "0000BEEF", "123456789"]
+        for age, name in enumerate(["00000001", "00000002", "00000003", "00000004", *others]):
+            (folder / name).write_text(name)
+            os.utime(folder / name, (1_000_000 - age, 1_000_000 - age))
+        self.run_script("details", "talkTalkTa1")
+        self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                         sorted(["0000beef", "00000001", "00000002", "innertube_session_data", *others]))
+        # A run that finds its player kept deletes nothing.
+        self.run_script("details", "talkTalkTa1")
+        self.assertEqual(len(list(folder.iterdir())), 8)
 
     def test_a_refusal_is_asked_again_after_a_pause_with_the_same_session(self):
         result = self.run_script("details", "refusedOnc1")

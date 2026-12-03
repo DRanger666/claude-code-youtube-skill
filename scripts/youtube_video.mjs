@@ -8,7 +8,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -195,6 +195,15 @@ async function library() {
 const sessionFolder = () => join(storeRoot(), 'youtube-session');
 const SESSION_FILE = 'innertube_session_data'; // youtubei.js's name for it
 
+// youtubei.js keeps YouTube's player script under its version, 8 hex digits,
+// and reads only the version YouTube names as current. Each new version adds
+// a file (70 KB on 2026-12-03), so when one is kept, all but the newest
+// PLAYERS_KEPT are deleted. More than one is kept because YouTube can serve
+// two versions in turn while it changes over, and a deleted one is
+// downloaded again. Files named otherwise are never deleted here.
+const PLAYER_FILE = /^[0-9a-f]{8}$/;
+const PLAYERS_KEPT = 3;
+
 // youtubei.js's cache interface, on files in sessionFolder: the session
 // data, and the player script under its version. A folder that cannot be
 // used leaves the session unkept, with a warning, as a record that cannot be
@@ -233,9 +242,24 @@ class SessionFiles {
       const temporary = `${this.#path(key)}.${process.pid}.tmp`;
       await writeFile(temporary, new Uint8Array(value), { mode: 0o600 });
       await rename(temporary, this.#path(key));
+      if (PLAYER_FILE.test(basename(key))) await this.#removeOldPlayers();
     } catch (error) {
       this.#warn(error);
     }
+  }
+
+  async #removeOldPlayers() {
+    const players = [];
+    for (const name of await readdir(sessionFolder())) {
+      if (!PLAYER_FILE.test(name)) continue;
+      try {
+        players.push({ name, time: (await stat(join(sessionFolder(), name))).mtimeMs });
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error; // another process deleted it
+      }
+    }
+    players.sort((a, b) => b.time - a.time);
+    for (const { name } of players.slice(PLAYERS_KEPT)) await this.remove(name);
   }
 
   async remove(key) {
