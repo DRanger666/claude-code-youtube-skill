@@ -248,7 +248,7 @@ class DeleteTests(StoreTest):
         self.assertEqual(store.delete_answer("aaaaaaaaaaa", "a.json"), "Deleted the answer a.json of aaaaaaaaaaa")
         self.assertEqual(sorted(path.name for path in store.gemini_folder("aaaaaaaaaaa").iterdir()),
                          ["b.json", "b.json.record.json"])
-        with self.assertRaisesRegex(store.StoreError, "^No answer a.json for aaaaaaaaaaa"):
+        with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named a.json$"):
             store.delete_answer("aaaaaaaaaaa", "a.json")
 
     def test_names_outside_the_videos_answers_are_refused(self):
@@ -256,6 +256,40 @@ class DeleteTests(StoreTest):
         for name in ["../info.json", "../../../settings.json", ".a.json.tmp", ""]:
             with self.assertRaisesRegex(store.StoreError, "^Not an answer name"):
                 store.read("aaaaaaaaaaa", name)
+
+
+class NotStoredTests(StoreTest):
+    """A video the store has nothing for is named as such, by every command,
+    with a stored ID that differs only in case when there is one."""
+
+    def test_show_says_nothing_is_kept_for_it_and_makes_no_folder(self):
+        self.assertEqual(store.show("aaaaaaaaaaa"), "aaaaaaaaaaa is not in the store: no media or answers are kept for it.")
+        self.assertFalse(store.folder("aaaaaaaaaaa").exists())
+
+    def test_reading_or_deleting_is_refused_as_not_in_the_store(self):
+        for action in [lambda: store.read("aaaaaaaaaaa", "a.json"), lambda: store.delete_answer("aaaaaaaaaaa", "a.json"),
+                       lambda: store.delete_media("aaaaaaaaaaa"), lambda: store.delete_media("aaaaaaaaaaa", video_only=True)]:
+            with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa is not in the store$"):
+                action()
+
+    def test_a_stored_id_that_differs_only_in_case_is_named(self):
+        self.answer("cqCbW4G-f2E", "a.json")
+        hint = ("cqcbw4g-f2e is not in the store; it has cqCbW4G-f2E, which differs only in case "
+                "(YouTube IDs that differ in case are different videos)")
+        self.assertEqual(store.show("cqcbw4g-f2e"), f"{hint}: no media or answers are kept for it.")
+        with self.assertRaisesRegex(store.StoreError, f"^{hint.replace('(', '[(]').replace(')', '[)]')}$"):
+            store.read("cqcbw4g-f2e", "a.json")
+
+    def test_a_stored_video_without_the_answer_says_so(self):
+        self.answer("aaaaaaaaaaa", "a.json")
+        with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named b.json$"):
+            store.read("aaaaaaaaaaa", "b.json")
+
+    def test_the_commands_say_so_too(self):
+        self.assertEqual(self.run_command("show", "--", "aaaaaaaaaaa")[:2],
+                         (0, "aaaaaaaaaaa is not in the store: no media or answers are kept for it.\n"))
+        self.assertEqual(self.run_command("read", "--", "aaaaaaaaaaa", "a.json"),
+                         (1, "", "aaaaaaaaaaa is not in the store\n"))
 
 
 class CommandTests(StoreTest):
@@ -272,6 +306,7 @@ class CommandTests(StoreTest):
                          (0, f"Deleted the media of {DASH}, 1 MB; its answers are kept\n"))
 
     def test_errors_go_to_stderr_with_a_failing_exit(self):
+        self.answer("aaaaaaaaaaa", "a.json")
         code, out, err = self.run_command("delete", "--", "aaaaaaaaaaa")
         self.assertEqual((code, out, err), (1, "", "No kept media for aaaaaaaaaaa\n"))
         self.assertEqual(self.run_command("show", "--", "no-video")[2], "Not a YouTube video link or ID: no-video\n")

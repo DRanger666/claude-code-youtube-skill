@@ -376,7 +376,10 @@ def answer_line(name, record, state, current_prompt=None):
 
 
 def show(video, current_prompt=None):
-    """One video: its info, its media, and every answer."""
+    """One video: its info, its media, and every answer. A video the store has
+    nothing for is an answer too, not an error: nothing is saved for it yet."""
+    if not folder(video).is_dir():
+        return f"{not_stored(video)}: no media or answers are kept for it."
     details = info(video)
     files = media_files(video)
     lines = [
@@ -408,14 +411,32 @@ def list_videos():
     return "\n".join(lines + [f"{count}; kept media {megabytes(total)} of the {limit} GB limit, in {root()}"])
 
 
+def not_stored(video):
+    """Why the store has nothing for video, naming a stored ID that differs
+    only in case, which is a different video but often what was meant."""
+    text = f"{video} is not in the store"
+    alike = [other for other in videos() if other.lower() == video.lower() and other != video]
+    if alike:
+        text += (f"; it has {' and '.join(alike)}, which differs only in case "
+                 "(YouTube IDs that differ in case are different videos)")
+    return text
+
+
+def stored(video):
+    """The video, if the store has anything for it; refused otherwise."""
+    if not folder(video).is_dir():
+        raise StoreError(not_stored(video))
+    return video
+
+
 def answer_path(video, name):
     """A file of the video's answers, by the name show() gives (or that name
     plus .record.json or .partial); nothing outside its gemini folder."""
     if not name or "/" in name or name.startswith("."):
         raise StoreError(f"Not an answer name: {name!r}")
-    path = gemini_folder(video) / name
+    path = gemini_folder(stored(video)) / name
     if not path.is_file():
-        raise StoreError(f"No answer {name} for {video}; store.py show -- {video} lists them")
+        raise StoreError(f"{video} has no answer named {name}")
     return path
 
 
@@ -426,7 +447,7 @@ def read(video, name):
 def delete_media(video, video_only=False):
     """Delete a video's kept media, or only its video stream; its answers stay.
     Refused while a request on the video is running."""
-    checked(video)
+    stored(video)
     with media_lock():
         if running(video):
             raise StoreError(f"A Gemini request on {video} is running; delete its media after it ends")
