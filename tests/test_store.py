@@ -148,6 +148,14 @@ class ListingTests(StoreTest):
                       "google/gemini-4-hydrogen; thinking medium; made 20261130; $0.0123; current prompt", lines[7])
         self.assertIn("OLDER prompt (v2)", lines[8])
 
+    def test_answers_are_listed_by_kind_then_by_time_in_the_video(self):
+        for name in ("transcript_1110-1230s_a.json", "transcript_120-240s_b.json", "stills_12.5s_c.md",
+                     "question_0-60s_d.md", "transcript_120-180s_e.json", "stills_2-3s_f.md"):
+            self.answer("DStYkSO4Cc0", name)
+        self.assertEqual([name for name, _, _ in store.answers("DStYkSO4Cc0")],
+                         ["question_0-60s_d.md", "stills_2-3s_f.md", "stills_12.5s_c.md", "transcript_120-180s_e.json",
+                          "transcript_120-240s_b.json", "transcript_1110-1230s_a.json"])
+
     def test_a_running_request_shows_as_running_and_a_dead_ones_marker_does_not(self):
         folder = store.gemini_folder("DStYkSO4Cc0")
         folder.mkdir(parents=True)

@@ -304,8 +304,20 @@ def check_space(video, size, seconds, estimated=False, allow_over_limit=False, n
     raise StoreError("\n".join(lines))
 
 
+def answer_order(name):
+    """Sort key for an answer's name, KIND_SPAN_ID: the kind, then the span's
+    start and end as numbers; a name of another shape sorts by itself."""
+    parts = name.split("_")
+    try:
+        start, _, end = parts[1].removesuffix("s").partition("-")
+        return (parts[0], float(start), float(end or start), name)
+    except (IndexError, ValueError):
+        return (name, 0.0, 0.0, name)
+
+
 def answers(video):
-    """The video's answers, oldest first: (name, record or None, state), where
+    """The video's answers, by kind and then by where they are in the video
+    (so 120-240s comes before 1110-1230s): (name, record or None, state), where
     state is "ok", "partial", "failed", "running" or "no record"."""
     path = gemini_folder(video)
     if not path.is_dir():
@@ -322,7 +334,7 @@ def answers(video):
         names.add(name)
     in_progress = running(video)
     found = []
-    for name in sorted(names):
+    for name in sorted(names, key=answer_order):
         record = read_json(path / f"{name}{RECORD}")
         if name in in_progress:
             state = "running"
