@@ -85,6 +85,24 @@ class AnsweredTests(unittest.TestCase):
                          "YouTube did not give this video's details (LOGIN_REQUIRED: Sign in to confirm you're not a "
                          "bot); this says nothing about its captions. Try again in a minute")
 
+    def test_youtubes_answer_that_it_will_not_give_the_video_says_asking_again_will_not_change_it(self):
+        for status, reason in [("LOGIN_REQUIRED", "This video is private"),
+                               ("LOGIN_REQUIRED", "Sign in to confirm your age"),
+                               ("AGE_CHECK_REQUIRED", "This video may be inappropriate for some users."),
+                               ("UNPLAYABLE", "The uploader has not made this video available in your country"),
+                               ("UNPLAYABLE", "Join this channel to get access to members-only content")]:
+            error = call("answered", {"playability_status": {"status": status, "reason": reason}})["error"]
+            self.assertEqual(error, f"YouTube does not give this video ({status}: {reason}). That is its answer about "
+                             "the video, not a failed request: asking again will not change it, and its captions "
+                             "cannot be read here")
+
+    def test_a_reply_that_is_not_plainly_about_the_video_says_to_try_again(self):
+        for status, reason in [("UNPLAYABLE", "This content isn't available, try again later."),
+                               ("UNPLAYABLE", None), ("LOGIN_REQUIRED", "Sign in to continue"),
+                               ("LIVE_STREAM_OFFLINE", "Premieres in 2 hours"), ("SOMETHING_NEW", "This video is private")]:
+            error = call("answered", {"playability_status": {"status": status, "reason": reason}})["error"]
+            self.assertTrue(error.endswith("this says nothing about its captions. Try again in a minute"), (status, error))
+
     def test_an_ok_answer_without_a_title_or_without_a_status_is_an_error(self):
         self.assertIn("(OK)", call("answered", {"playability_status": {"status": "OK"}, "basic_info": {}})["error"])
         self.assertIn("(no status)", call("answered", {"basic_info": {"title": "A talk"}})["error"])
@@ -207,6 +225,7 @@ class CommandTests(unittest.TestCase):
             "emptyTrack1": video("A video with an empty track", "/empty"),
             "signInVide1": bot_check,
             "refusedOnc1": [bot_check, video("A talk refused once", "/talk")],
+            "removedVid1": {"playability_status": {"status": "ERROR", "reason": "This video has been removed by the uploader"}},
             "privateVid1": {"playability_status": {"status": "LOGIN_REQUIRED", "reason": "This video is private"},
                             "basic_info": {}},
         }
@@ -231,7 +250,11 @@ class CommandTests(unittest.TestCase):
             "  const visitorData = new TextDecoder().decode(data);\n"
             "  return { session: { context: { client: { visitorData } } }, async getBasicInfo(id) {\n"
             f"    const response = await fetch(new Request('{base}/youtubei/v1/player?id=' + id));\n"
-            "    return JSON.parse(await response.text());\n"
+            "    const info = JSON.parse(await response.text());\n"
+            "    if (info.playability_status.status === 'ERROR') {\n"
+            "      throw Object.assign(new Error('This video is unavailable'), { info: info.playability_status });\n"
+            "    }\n"
+            "    return info;\n"
             "  } };\n"
             "} };\n")
         shutil.copy(SCRIPT, self.folder / SCRIPT.name)
@@ -257,8 +280,9 @@ class CommandTests(unittest.TestCase):
                          "you're not a bot), the last 2 times with a new session; this says nothing about its "
                          "captions. Try again later")
         result = self.run_script("details", "privateVid1")
-        self.assertEqual(result.stderr.strip(), "YouTube did not give this video's details (LOGIN_REQUIRED: This video "
-                         "is private); this says nothing about its captions. Try again in a minute")
+        self.assertEqual(result.stderr.strip(), "YouTube does not give this video (LOGIN_REQUIRED: This video is private). That is its answer about the "
+                         "video, not a failed request: asking again will not change it, and its captions cannot be "
+                         "read here")
 
     def test_captions_say_no_captions_only_of_a_video_youtube_gave_and_ask_again_like_details(self):
         # The captions command asks for the video as details does, so a
@@ -270,8 +294,15 @@ class CommandTests(unittest.TestCase):
                          "you're not a bot), the last 2 times with a new session; this says nothing about its "
                          "captions. Try again later")
         private = self.run_script("captions", "privateVid1")
-        self.assertIn("this says nothing about its captions", private.stderr)
+        self.assertEqual(private.stderr.strip(), "YouTube does not give this video (LOGIN_REQUIRED: This video is private). That is its answer about the "
+                         "video, not a failed request: asking again will not change it, and its captions cannot be "
+                         "read here")
         self.assertIn("A talk refused once", self.run_script("captions", "refusedOnc1").stdout)
+        removed = self.run_script("captions", "removedVid1")
+        self.assertEqual(removed.stderr.strip(), "YouTube does not give this video (ERROR: This video has been removed "
+                         "by the uploader). That is its answer about the video, not a failed request: asking again "
+                         "will not change it, and its captions cannot be read here")
+        self.assertEqual(recorded(self.store)[-1]["outcome"], "error")
         silent = self.run_script("captions", "silentVide1")
         self.assertEqual(silent.stderr.strip(), "This video has no captions")
         for result in (refused, private):

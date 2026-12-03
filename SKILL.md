@@ -97,11 +97,16 @@ Tell these answers apart:
   was incomplete, not that the video lacks captions. When YouTube "refused 4
   times", the script has already asked again for about a minute, with a new
   session; tell the user, and try again later only if they want. Otherwise
-  try again in a minute, and tell the user if it keeps happening. Never treat it as a video without
-  captions, and never ask Gemini for the speech because of it. Every request
+  try again in a minute, and tell the user if it keeps happening. Never
+  treat it as a video without captions, and never ask Gemini for the speech
+  because of it. Every request
   to YouTube is recorded in the store's `youtube-requests.jsonl`, and the
   whole reply to one that was not ok in `youtube-replies/` (the store's
   `README.md` describes them): read them when the user asks why.
+- An error saying YouTube "does not give this video" (private,
+  age-restricted, removed, blocked here, or for channel members only) is
+  YouTube's answer: asking again will not change it. Do not try again, and
+  tell the user.
 - "no usable captions" in the details is YouTube's answer about the video: it
   has no captions, or none in the spoken language (the reason names the
   captions it has), or it does not report its spoken language and has several.

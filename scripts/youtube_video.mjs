@@ -384,6 +384,9 @@ export async function videoInfo(id, request = newRequest('info', id)) {
       info = await pending.run(reply, () => youtube.getBasicInfo(id, { client: 'ANDROID_VR' }));
     } catch (error) {
       record(request, 'video', started, { outcome: 'error', attempt, http_status: reply.http_status ?? null, error: error.message }, reply.body);
+      // youtubei.js raises "This video is unavailable" for status ERROR (a
+      // removed video, or an ID of none), with YouTube's reply attached.
+      if (error.info?.status === 'ERROR') throw new Error(notGiven('ERROR', error.info.reason || error.message));
       throw error;
     }
     const facts = { attempt, http_status: reply.http_status ?? null, ...videoFacts(info) };
@@ -422,8 +425,32 @@ export function answered(info) {
   const status = info.playability_status?.status;
   if (status === 'OK' && info.basic_info?.title) return info;
   const reason = info.playability_status?.reason;
+  if (unavailable(info)) throw new Error(notGiven(status, reason));
   throw new Error(`YouTube did not give this video's details (${status ?? 'no status'}${reason ? `: ${reason}` : ''}); `
     + 'this says nothing about its captions. Try again in a minute');
+}
+
+// YouTube's own answer that it will not give this video: it is private or
+// age-restricted (YouTube asks for a sign-in for either), or unplayable here
+// (blocked in this country, for channel members only); or, from youtubei.js,
+// status ERROR (removed, or no such video). Asking again
+// gets the same answer, so its error says so, and Claude stops instead of
+// retrying (a claude.ai instance pointed out, 2026-12-03, that "Try again in
+// a minute" sent it to retry what could never succeed). Only a reply that
+// says so plainly counts. A reason that says to try again is about the
+// request, not the video (YouTube also limits requests with "This content
+// isn't available, try again later"), and anything else keeps the error that
+// says to try again: a wrong "try again" costs one free request, a wrong
+// "will not change" gives up on a video that can be read.
+const notGiven = (status, reason) => `YouTube does not give this video (${status}: ${reason}). That is its answer `
+  + 'about the video, not a failed request: asking again will not change it, and its captions cannot be read here';
+
+export function unavailable(info) {
+  const status = info.playability_status?.status;
+  const reason = info.playability_status?.reason ?? '';
+  if (!reason || /try again/i.test(reason)) return false;
+  if (status === 'LOGIN_REQUIRED') return /private|confirm your age/i.test(reason);
+  return status === 'UNPLAYABLE' || status === 'AGE_CHECK_REQUIRED';
 }
 
 export function trackFor(info) {
