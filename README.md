@@ -41,7 +41,7 @@ npm ci --prefix "$skill/scripts" --no-audit --no-fund
 sh "$skill/scripts/setup_youtube_mcp.sh"
 ```
 
-`npm ci` installs the one library `scripts/save_captions.mjs` uses,
+`npm ci` installs the one library `scripts/youtube_video.mjs` uses,
 [youtubei.js](https://github.com/LuanRT/YouTube.js), at the exact versions in
 `scripts/package-lock.json`, in `scripts/node_modules` of the installed skill.
 The script asks YouTube for a video's details and captions with it; the skill

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "save_captions.mjs"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "youtube_video.mjs"
 CALL = """
 const script = await import(process.argv[2]);
 const [name, ...args] = JSON.parse(process.argv[1]);

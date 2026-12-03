@@ -1,6 +1,6 @@
 // Prints a video's spoken language, or saves its captions in that language.
-//   node save_captions.mjs VIDEO_ID           prints the language code
-//   node save_captions.mjs VIDEO_ID OUTPUT    saves a timestamped transcript
+//   node youtube_video.mjs VIDEO_ID           prints the language code
+//   node youtube_video.mjs VIDEO_ID OUTPUT    saves a timestamped transcript
 import { writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -118,7 +118,7 @@ async function main([videoId, output]) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv.length < 3) {
-    console.error('Usage: save_captions.mjs VIDEO_ID [OUTPUT]');
+    console.error('Usage: youtube_video.mjs VIDEO_ID [OUTPUT]');
     process.exit(2);
   }
   main(process.argv.slice(2)).catch((error) => {

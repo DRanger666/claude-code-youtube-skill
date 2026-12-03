@@ -1,7 +1,7 @@
 {
   "name": "work-with-youtube-scripts",
   "private": true,
-  "description": "The JavaScript library save_captions.mjs uses to ask YouTube for a video's details and captions",
+  "description": "The JavaScript library youtube_video.mjs uses to ask YouTube for a video's details and captions",
   "engines": {
     "node": ">=24"
   },

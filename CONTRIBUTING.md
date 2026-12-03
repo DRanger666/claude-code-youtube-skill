@@ -7,15 +7,15 @@ removing code to guarding it.
 - Never commit keys, downloaded data, or generated responses.
 - The [web connector](https://github.com/DRanger666/claude-web-youtube-connector)
   runs the installed `scripts/gemini_video.py` and imports
-  `scripts/save_captions.mjs`, so their interfaces are shared with it: the
+  `scripts/youtube_video.mjs`, so their interfaces are shared with it: the
   Gemini script's options, its stderr (attempt lines, a summary line starting
-  `request `, the error last), and the functions `save_captions.mjs` exports.
+  `request `, the error last), and the functions `youtube_video.mjs` exports.
   Changing one means changing the connector too. Its startup check and
   `npm test` run this script's option parsing, so a mismatch shows there.
 - Dependencies run one way: the connector uses the skill, never the reverse.
   Anything about YouTube, Gemini or the store belongs here, and the connector
   calls it.
-- `save_captions.mjs` uses the skill's own youtubei.js, pinned exactly in
+- `youtube_video.mjs` uses the skill's own youtubei.js, pinned exactly in
   `scripts/package.json` and `scripts/package-lock.json`. Change the version
   only on purpose, in a commit of its own, and check a video's details and
   captions live afterwards: the script relies on youtubei.js's fields.
