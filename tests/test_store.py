@@ -152,7 +152,9 @@ class SpaceTests(StoreTest):
                                    r"deleting only the video stream frees 3 MB$")
         self.assertRegex(lines[3], r"^  bbbbbbbbbbb  \"Today's talk\"  last used \S+ \S+ RECENTLY USED; ")
         self.assertEqual(len(lines), 5)
-        self.assertIn("only if the user agrees", lines[4])
+        self.assertEqual(lines[4], "Ask the user which to delete: a video's media, or only its video stream, which "
+                                   "keeps the audio (enough for transcripts); answers always stay. Or, only if the "
+                                   "user agrees, send this request again allowing it over the limit.")
 
     def test_the_user_may_allow_a_download_over_the_kept_media_limit(self):
         self.keep("aaaaaaaaaaa")
@@ -163,7 +165,8 @@ class SpaceTests(StoreTest):
         with mock.patch.object(store.shutil, "disk_usage", lambda path: SimpleNamespace(free=6_000_000_000)), \
                 self.assertRaisesRegex(store.StoreError, r"^Not downloaded: this video \(200 min, about 1,800 MB, "
                                        r"estimated from its length\) would leave 4,200 MB free on the disk, under "
-                                       r"the 5 GB "):
+                                       r"the 5 GB minimum in \S+settings.json\. Free disk space, or delete kept media "
+                                       r"of other videos\.$"):
             store.check_space("DStYkSO4Cc0", store.length_estimate(12000), 12000, estimated=True,
                               allow_over_limit=True)
 

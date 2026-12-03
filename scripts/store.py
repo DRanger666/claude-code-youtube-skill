@@ -270,7 +270,7 @@ def check_space(video, size, seconds, estimated=False, allow_over_limit=False, n
         raise StoreError(
             f"Not downloaded: this video ({minutes}, {amount}) would leave "
             f"{megabytes(max(free - estimate, 0))} free on the disk, under the {limits['min_free_gb']} GB minimum "
-            f"in {root() / 'settings.json'}. Free disk space, or delete kept media (store.py list)."
+            f"in {root() / 'settings.json'}. Free disk space, or delete kept media of other videos."
         )
     if allow_over_limit or total + estimate <= limits["max_media_gb"] * 1e9:
         return
@@ -294,9 +294,9 @@ def check_space(video, size, seconds, estimated=False, allow_over_limit=False, n
     if not offered:
         lines.append("  (none can be offered)")
     lines.append(
-        "Ask the user which to delete: store.py delete -- ID deletes a video's media, store.py delete "
-        "--video-only -- ID keeps its audio (enough for transcripts); answers always stay. Or, only if the "
-        "user agrees, send this request again allowing it over the limit."
+        "Ask the user which to delete: a video's media, or only its video stream, which keeps the audio "
+        "(enough for transcripts); answers always stay. Or, only if the user agrees, send this request "
+        "again allowing it over the limit."
     )
     raise StoreError("\n".join(lines))
 
