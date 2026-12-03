@@ -12,6 +12,10 @@ removing code to guarding it.
   `request `, the error last), and the functions `youtube_video.mjs` exports.
   Changing one means changing the connector too. Its startup check and
   `npm test` run this script's option parsing, so a mismatch shows there.
+- A video ID is read from a link by `store.py`'s `video_id` and by
+  `youtube_video.mjs`'s `videoId`, one for each language the scripts are
+  written in. They follow the same rules and are tested against the same
+  cases, `tests/video_ids.json`: change both, and add the case there.
 - Dependencies run one way: the connector uses the skill, never the reverse.
   Anything about YouTube, Gemini or the store belongs here, and the connector
   calls it.

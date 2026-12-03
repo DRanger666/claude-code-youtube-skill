@@ -69,10 +69,11 @@ deferred. Prefer focused reads: `enhanced-transcript` with `filters.timeRange`
 
 Always pass `language`, set to the language spoken in the video. With no language
 the server can return a dubbed track, and with a language that has no track it
-silently returns a machine translation. Get the spoken language with:
+silently returns a machine translation. Get the spoken language, in the
+"Spoken-language captions" line of the video's details, with:
 
 ```sh
-node "${CLAUDE_SKILL_DIR}/scripts/youtube_video.mjs" VIDEO_ID
+node "${CLAUDE_SKILL_DIR}/scripts/youtube_video.mjs" details VIDEO
 ```
 
 Work from the spoken language even when it is not English. If the user wants
@@ -84,7 +85,7 @@ When the user wants a transcript kept, save it where they ask with the same
 script, which writes timestamped paragraphs and never translates:
 
 ```sh
-node "${CLAUDE_SKILL_DIR}/scripts/youtube_video.mjs" VIDEO_ID OUTPUT.md
+node "${CLAUDE_SKILL_DIR}/scripts/youtube_video.mjs" captions VIDEO --output OUTPUT.md
 ```
 
 If the script refuses, it names the captions that exist. Use a Gemini transcript,

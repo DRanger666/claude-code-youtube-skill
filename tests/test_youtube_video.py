@@ -1,16 +1,19 @@
+import http.server
 import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "youtube_video.mjs"
+VIDEO_IDS = json.loads((Path(__file__).resolve().parent / "video_ids.json").read_text(encoding="utf-8"))
 CALL = """
 const script = await import(process.argv[2]);
 const [name, ...args] = JSON.parse(process.argv[1]);
-try { console.log(JSON.stringify(script[name](...args))); }
+try { console.log(JSON.stringify(await script[name](...args))); }
 catch (error) { console.log(JSON.stringify({ error: error.message })); }
 """
 
@@ -86,6 +89,159 @@ class AnsweredTests(unittest.TestCase):
         self.assertIn("(no status)", call("answered", {"basic_info": {"title": "A talk"}})["error"])
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class VideoIdTests(unittest.TestCase):
+    """The same cases as store.py's video_id, from tests/video_ids.json."""
+
+    def test_ids_come_from_usual_links_or_a_bare_id_and_nothing_else(self):
+        script = "const { videoId } = await import(process.argv[2]); " \
+                 "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(videoId)));"
+        result = subprocess.run(["node", "--input-type=module", "-e", script,
+                                 json.dumps([text for text, _ in VIDEO_IDS]), str(SCRIPT)],
+                                capture_output=True, text=True, check=True)
+        found = json.loads(result.stdout)
+        for (text, expected), got in zip(VIDEO_IDS, found):
+            self.assertEqual(got, expected, text)
+
+    def test_require_video_id_names_what_it_refused(self):
+        self.assertEqual(call("requireVideoId", "https://example.com/watch?v=DStYkSO4Cc0"),
+                         {"error": "Not a YouTube video link or ID: https://example.com/watch?v=DStYkSO4Cc0"})
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class CaptionEventTests(unittest.TestCase):
+    def test_events_are_kept_when_they_start_inside_a_half_open_range(self):
+        events = [{"tStartMs": start} for start in [0, 59_999, 60_000, 119_000, 120_000]]
+        starts = lambda found: [event["tStartMs"] for event in found]  # noqa: E731
+        self.assertEqual(starts(call("eventsInRange", events, 60, 120)), [60_000, 119_000])
+        self.assertEqual(starts(call("eventsInRange", events, None, 60)), [0, 59_999])
+        self.assertEqual(starts(call("eventsInRange", events)), starts(events))
+
+    def test_a_track_with_text_gives_its_events(self):
+        body = json.dumps({"events": [{"tStartMs": 0, "segs": [{"utf8": "hello"}]}]})
+        self.assertEqual(call("withText", {"language_code": "en"}, body)[0]["segs"][0]["utf8"], "hello")
+
+    def test_a_track_sent_without_text_is_an_error_that_says_nothing_about_captions(self):
+        message = ("YouTube sent the en captions without any text; this says nothing about whether the video "
+                   "has captions. Try again in a minute")
+        for body in ["", "not json", "{}", json.dumps({"events": [{"tStartMs": 0, "segs": [{"utf8": "\n"}]}]})]:
+            self.assertEqual(call("withText", {"language_code": "en"}, body), {"error": message}, body)
+
+
+def caption_file(*pairs):
+    return json.dumps({"events": [{"tStartMs": ms, "segs": [{"utf8": text}]} for ms, text in pairs]})
+
+
+class CaptionServer(http.server.BaseHTTPRequestHandler):
+    files = {}
+
+    def do_GET(self):
+        body = self.files[self.path.split("?")[0]].encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *arguments):
+        pass
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class CommandTests(unittest.TestCase):
+    """The command line, end to end, against a stand-in youtubei.js and a
+    local server for the caption files: nothing reaches YouTube."""
+
+    def setUp(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CaptionServer)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        CaptionServer.files = {
+            "/talk": caption_file((1000, "first words"), (61000, "a minute in"), (119000, "nearly two")),
+            "/empty": "",
+        }
+        audio = [{"language": "en", "is_original": True}]
+
+        def video(title, track_path=None):
+            tracks = [{"language_code": "en", "kind": "asr", "name": {"text": "English (auto-generated)"},
+                       "base_url": f"{base}{track_path}"}] if track_path else []
+            return {"playability_status": {"status": "OK"},
+                    "basic_info": {"title": title, "author": "A channel", "duration": 125},
+                    "captions": {"caption_tracks": tracks}, "streaming_data": {"adaptive_formats": audio}}
+
+        infos = {
+            "talkTalkTa1": video("A talk", "/talk"),
+            "silentVide1": video("A silent video"),
+            "emptyTrack1": video("A video with an empty track", "/empty"),
+            "signInVide1": {"playability_status": {"status": "LOGIN_REQUIRED",
+                                                   "reason": "Sign in to confirm you're not a bot"},
+                            "basic_info": {}},
+        }
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        library = self.folder / "node_modules" / "youtubei.js"
+        library.mkdir(parents=True)
+        (library / "package.json").write_text('{"name": "youtubei.js", "type": "module", "main": "index.js"}')
+        (library / "index.js").write_text(
+            f"const infos = {json.dumps(infos)};\n"
+            "export const Innertube = { async create() { return { async getBasicInfo(id) "
+            "{ return structuredClone(infos[id]); } }; } };\n")
+        shutil.copy(SCRIPT, self.folder / SCRIPT.name)
+
+    def run_script(self, *arguments):
+        return subprocess.run(["node", str(self.folder / SCRIPT.name), *arguments], capture_output=True, text=True)
+
+    def test_details_name_the_video_and_its_captions(self):
+        result = self.run_script("details", "https://youtu.be/talkTalkTa1?t=5")
+        self.assertEqual(result.stdout, "Title: A talk\nChannel: A channel\nLength: 125 seconds\n"
+                         "Spoken-language captions: en (English (auto-generated))\n"
+                         "URL: https://www.youtube.com/watch?v=talkTalkTa1\n")
+
+    def test_no_captions_is_said_only_of_a_video_youtube_gave(self):
+        self.assertIn("Spoken-language captions: no usable captions: This video has no captions",
+                      self.run_script("details", "silentVide1").stdout)
+        result = self.run_script("details", "signInVide1")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr.strip(), "YouTube did not give this video's details (LOGIN_REQUIRED: Sign in "
+                         "to confirm you're not a bot); this says nothing about its captions. Try again in a minute")
+
+    def test_captions_for_a_range_are_printed_or_saved(self):
+        url = "https://www.youtube.com/watch?v=talkTalkTa1"
+        result = self.run_script("captions", "talkTalkTa1", "--start", "60", "--end", "120")
+        self.assertEqual(result.stdout, f"# A talk\n\n- Video: {url}\n- Captions: English (auto-generated), unedited\n\n"
+                         f"[01:01]({url}&t=61s) a minute in nearly two\n")
+        output = self.folder / "saved.md"
+        result = self.run_script("captions", "talkTalkTa1", "--output", str(output))
+        self.assertEqual(result.stdout, f"Saved the captions to {output}\n")
+        self.assertIn("first words", output.read_text())
+
+    def test_a_range_without_captions_says_where_the_captions_are(self):
+        result = self.run_script("captions", "talkTalkTa1", "--start", "500", "--end", "600")
+        self.assertEqual((result.returncode, result.stderr.strip()),
+                         (1, "No captions from 500 to 600 seconds; this video's captions run from 1 to 119 seconds"))
+
+    def test_an_empty_track_is_an_error_not_a_video_without_captions(self):
+        result = self.run_script("captions", "emptyTrack1")
+        self.assertEqual((result.returncode, result.stderr.strip()),
+                         (1, "YouTube sent the en captions without any text; this says nothing about whether the "
+                             "video has captions. Try again in a minute"))
+
+    def test_mistakes_are_refused_before_youtube_is_asked(self):
+        for arguments, code, message in [
+            (["details"], 2, "Give a command and one video"),
+            (["details", "talkTalkTa1", "--start", "5"], 2, "details takes no options"),
+            (["transcribe", "talkTalkTa1"], 2, "Unknown command: transcribe"),
+            (["captions", "talkTalkTa1", "--start", "1m"], 2, "Not a time in seconds: 1m"),
+            (["captions", "talkTalkTa1", "--start", "5", "--end", "5"], 1, "Require 0 <= start < end"),
+            (["captions", "https://example.com/watch?v=talkTalkTa1"], 1,
+             "Not a YouTube video link or ID: https://example.com/watch?v=talkTalkTa1"),
+        ]:
+            result = self.run_script(*arguments)
+            self.assertEqual((result.returncode, result.stderr.splitlines()[0]), (code, message), arguments)
+
+
 class LibraryTests(unittest.TestCase):
     """The script uses the skill's own youtubei.js, never the MCP server's."""
 
@@ -106,7 +262,7 @@ class LibraryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / SCRIPT.name
             shutil.copy(SCRIPT, copy)
-            result = subprocess.run(["node", str(copy), "aaaaaaaaaaa"], capture_output=True, text=True)
+            result = subprocess.run(["node", str(copy), "details", "aaaaaaaaaaa"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr.strip(),
                          f"youtubei.js is not installed for this script; run: npm ci --prefix {directory}")

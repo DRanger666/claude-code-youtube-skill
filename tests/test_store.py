@@ -64,11 +64,11 @@ class IdTests(StoreTest):
             with self.assertRaisesRegex(store.StoreError, "^Not a YouTube video ID"):
                 store.folder(bad)
 
-    def test_ids_come_from_usual_links_or_a_bare_id(self):
-        for text in ["DStYkSO4Cc0", "https://youtu.be/DStYkSO4Cc0?t=30", "youtube.com/watch?v=DStYkSO4Cc0&t=9",
-                     "https://www.youtube.com/shorts/DStYkSO4Cc0"]:
-            self.assertEqual(store.video_id(text), "DStYkSO4Cc0")
-        self.assertIsNone(store.video_id("https://example.com/watch?v=DStYkSO4Cc0"))
+    def test_ids_come_from_usual_links_or_a_bare_id_and_nothing_else(self):
+        # The same cases as youtube_video.mjs's videoId, so the two agree.
+        cases = json.loads((Path(__file__).resolve().parent / "video_ids.json").read_text(encoding="utf-8"))
+        for text, expected in cases:
+            self.assertEqual(store.video_id(text), expected, text)
 
 
 class SettingsTests(StoreTest):
