@@ -65,6 +65,27 @@ class SpokenLanguageTrackTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
+class AnsweredTests(unittest.TestCase):
+    """An answer from YouTube without the video is an error, never a video
+    without captions."""
+
+    def test_an_answer_with_the_video_passes(self):
+        info = {"playability_status": {"status": "OK"}, "basic_info": {"title": "A talk"}}
+        self.assertEqual(call("answered", info), info)
+
+    def test_a_request_to_sign_in_is_an_error_that_says_nothing_about_captions(self):
+        info = {"playability_status": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"},
+                "basic_info": {}}
+        self.assertEqual(call("answered", info)["error"],
+                         "YouTube did not give this video's details (LOGIN_REQUIRED: Sign in to confirm you're not a "
+                         "bot); this says nothing about its captions. Try again in a minute")
+
+    def test_an_ok_answer_without_a_title_or_without_a_status_is_an_error(self):
+        self.assertIn("(OK)", call("answered", {"playability_status": {"status": "OK"}, "basic_info": {}})["error"])
+        self.assertIn("(no status)", call("answered", {"basic_info": {"title": "A talk"}})["error"])
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
 class FormatTranscriptTests(unittest.TestCase):
     def test_keeps_every_caption_in_timestamped_paragraphs(self):
         events = [

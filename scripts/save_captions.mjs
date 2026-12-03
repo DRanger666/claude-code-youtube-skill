@@ -61,7 +61,22 @@ export async function videoInfo(videoId) {
     const { Innertube } = await import(library);
     youtube = Innertube.create();
   }
-  return (await youtube).getBasicInfo(videoId, { client: 'ANDROID_VR' });
+  return answered(await (await youtube).getBasicInfo(videoId, { client: 'ANDROID_VR' }));
+}
+
+// YouTube sometimes answers without the video: no title, no length, no
+// caption tracks, as when it asks the client to sign in to show it is not a
+// bot. youtubei.js raises an error only for an unavailable video, so such an
+// answer would read as a video without captions, and send Claude to pay
+// Gemini for a transcript the captions already give. Seen on 2026-12-03:
+// video_info gave "Title: undefined" and "This video has no captions" for a
+// video with English captions, which a call a minute later read.
+export function answered(info) {
+  const status = info.playability_status?.status;
+  if (status === 'OK' && info.basic_info?.title) return info;
+  const reason = info.playability_status?.reason;
+  throw new Error(`YouTube did not give this video's details (${status ?? 'no status'}${reason ? `: ${reason}` : ''}); `
+    + 'this says nothing about its captions. Try again in a minute');
 }
 
 export function trackFor(info) {
