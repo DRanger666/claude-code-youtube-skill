@@ -159,7 +159,9 @@ connector use the same one: one returning visitor, which this computer is. A
 long-running connector notices when another process has replaced it and takes
 up the new one. It is not a sign-in: no Google account is involved. A kept
 session starts in 0.2 seconds; a new one took 1.5 seconds, and 16 before
-the refusals.
+the refusals. The player script is kept under its version (70 KB); when
+YouTube moves to a new one, all but the three newest are deleted, since
+YouTube can serve two versions in turn while it changes over.
 
 It has no age limit. It is replaced only when YouTube keeps refusing: a reply
 with the bot check is asked again after 15 seconds; after two refusals the

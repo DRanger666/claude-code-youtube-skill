@@ -63,8 +63,9 @@ every command; it is not a sign-in. A `session` line says whether the session
 was the `kept` one or a `new` one, and `visitor` is a fingerprint of its
 visitor ID. When YouTube refuses a video with its bot check ("Sign in to
 confirm you're not a bot"), the skill asks again after a pause; after two
-refusals it deletes the session and asks twice more with a new one. Deleting
-the folder only makes the next request start a new session.
+refusals it deletes the session and asks twice more with a new one. Of the
+player scripts, named by their version, only the three newest are kept.
+Deleting the folder only makes the next request start a new session.
 
 `settings.json`:
 
