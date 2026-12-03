@@ -103,12 +103,15 @@ goes after `--`, since one can start with `-`):
 
 ```sh
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" list
+python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" brief -- VIDEO_ID
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" show -- VIDEO_ID
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" read -- VIDEO_ID NAME
 ```
 
-`show` lists each answer with its span, settings, date and, for a request that
-reached Gemini, how long it took, its finish reason, tokens and cost:
+`brief` sums up in one line what is saved for a video: each answer's kind and
+span, its state when not ok, and the kept media. `show` lists each answer with
+its span, settings, date and, for a request that reached Gemini, how long it
+took, its finish reason, tokens and cost:
 `transcript_START-ENDs_ID.json`, `question_START-ENDs_ID.md` or
 `stills_TIMESs_ID.md`, with times in seconds. `read` with `NAME.record.json`
 gives the full record, the prompt included. If an answer covers what you need,

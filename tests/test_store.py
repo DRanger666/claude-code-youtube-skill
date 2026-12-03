@@ -108,7 +108,7 @@ class LayoutFileTests(StoreTest):
                  "media/", "video.EXT", "audio.EXT", "gemini/", f"NAME{store.RECORD}", *(f"NAME{state}" for state in
                  store.STATES), "transcript_START-ENDs_ID.json", "question_START-ENDs_ID.md", "stills_TIMESs_ID.md",
                  *(f"`{key}` ({value})" for key, value in store.DEFAULT_SETTINGS.items())]
-        commands = ["store.py list", "store.py show -- VIDEO_ID", "store.py read -- VIDEO_ID NAME",
+        commands = ["store.py list", "store.py brief -- VIDEO_ID", "store.py show -- VIDEO_ID", "store.py read -- VIDEO_ID NAME",
                     "store.py delete -- VIDEO_ID", "store.py delete --video-only -- VIDEO_ID",
                     "store.py delete-answer -- VIDEO_ID NAME"]
         for name in names + commands:
@@ -240,6 +240,38 @@ class ListingTests(StoreTest):
         self.assertTrue(lines[0].startswith(f"{DASH}  'New'; 1 answer; media 2 MB (audio 2 MB); last used"))
         self.assertTrue(lines[1].startswith("aaaaaaaaaaa  'Old'; 0 answers; media 4 MB"))
         self.assertEqual(lines[2], f"2 videos; kept media 6 MB of the 5 GB limit, in {self.root}")
+
+
+class BriefTests(StoreTest):
+    """The one-line first look at a video, before any Gemini request."""
+
+    def test_answers_by_kind_with_spans_states_and_media(self):
+        self.keep("DStYkSO4Cc0")
+        self.answer("DStYkSO4Cc0", "transcript_60-120s_a.json")
+        self.answer("DStYkSO4Cc0", "transcript_0-60s_b.json", outcome="incomplete")
+        self.answer("DStYkSO4Cc0", "stills_30-900s_c.md")
+        self.answer("DStYkSO4Cc0", "question_5-6s_d.md", outcome="failed")
+        self.assertEqual(store.brief("DStYkSO4Cc0"),
+                         "In the store: 4 answers (question 5-6s (failed); stills 30-900s; "
+                         "transcript 0-60s (partial), 60-120s); media 4 MB (audio 1 MB, video 3 MB).")
+
+    def test_media_without_answers_and_answers_without_media(self):
+        self.keep("DStYkSO4Cc0")
+        self.assertEqual(store.brief("DStYkSO4Cc0"),
+                         "In the store with no answers; media 4 MB (audio 1 MB, video 3 MB).")
+        self.answer("aaaaaaaaaaa", "transcript_0-60s_a.json")
+        self.assertEqual(store.brief("aaaaaaaaaaa"), "In the store: 1 answer (transcript 0-60s); media no media kept.")
+
+    def test_nothing_saved_names_a_stored_id_that_differs_only_in_case(self):
+        self.assertEqual(store.brief("aaaaaaaaaaa"), "Nothing saved: aaaaaaaaaaa is not in the store.")
+        self.assertFalse(store.folder("aaaaaaaaaaa").exists())
+        self.answer("cqCbW4G-f2E", "a.json")
+        self.assertIn("it has cqCbW4G-f2E, which differs only in case", store.brief("cqcbw4g-f2e"))
+
+    def test_the_command(self):
+        self.answer(DASH, "transcript_0-60s_a.json")
+        self.assertEqual(self.run_command("brief", "--", DASH)[:2],
+                         (0, "In the store: 1 answer (transcript 0-60s); media no media kept.\n"))
 
 
 class DeleteTests(StoreTest):

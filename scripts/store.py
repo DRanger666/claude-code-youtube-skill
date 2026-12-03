@@ -417,6 +417,26 @@ def show(video, current_prompt=None):
     return "\n".join(lines)
 
 
+def brief(video):
+    """What the store has for video, in one line: each answer's kind and span,
+    with its state when it is not ok, and the kept media. It is the first look
+    at a video, before any Gemini request, so it stays short; show gives each
+    answer's details."""
+    if not folder(video).is_dir():
+        return f"Nothing saved: {not_stored(video)}."
+    spans = {}
+    for name, _, state in answers(video):
+        parts = name.split("_")
+        kind, span = (parts[0], parts[1]) if len(parts) >= 3 else ("other", name)
+        spans.setdefault(kind, []).append(span if state == "ok" else f"{span} ({state})")
+    media = f"media {describe_media(media_files(video))}"
+    if not spans:
+        return f"In the store with no answers; {media}."
+    count = sum(len(found) for found in spans.values())
+    listed = "; ".join(f"{kind} {', '.join(found)}" for kind, found in spans.items())
+    return f"In the store: {count} answer{'' if count == 1 else 's'} ({listed}); {media}."
+
+
 def list_videos():
     """Every video: title, answers, media and last use, most recently used first."""
     rows = []
@@ -502,11 +522,11 @@ def delete_answer(video, name):
 
 
 def main(arguments=None, current_prompt=None):
-    parser = argparse.ArgumentParser(description="The YouTube store: list it, show or read a video's "
+    parser = argparse.ArgumentParser(description="The YouTube store: list it, sum up, show or read a video's "
                                                  "material, delete media or an answer.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list")
-    for name in ("show", "read", "delete", "delete-answer"):
+    for name in ("brief", "show", "read", "delete", "delete-answer"):
         command = commands.add_parser(name)
         if name == "delete":
             command.add_argument("--video-only", action="store_true",
@@ -522,7 +542,9 @@ def main(arguments=None, current_prompt=None):
         video = video_id(args.video)
         if video is None:
             raise StoreError(f"Not a YouTube video link or ID: {args.video}")
-        if args.command == "show":
+        if args.command == "brief":
+            print(brief(video))
+        elif args.command == "show":
             print(show(video, current_prompt))
         elif args.command == "read":
             print(read(video, args.name), end="")
