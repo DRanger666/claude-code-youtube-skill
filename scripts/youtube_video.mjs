@@ -3,12 +3,15 @@
 // through this script only, so that they give the same answers.
 //   node youtube_video.mjs details VIDEO
 //   node youtube_video.mjs captions VIDEO [--start S] [--end S] [--output FILE]
-// Every request it makes to YouTube is recorded in the store (see record).
+// Every request it makes to YouTube is recorded in the store (see record),
+// and its YouTube session is kept there (see session).
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomBytes } from 'node:crypto';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -137,7 +140,8 @@ function record(request, name, started, facts, body) {
   try {
     if (entry.outcome !== 'ok' && body !== undefined) {
       mkdirSync(repliesFolder(), { recursive: true });
-      entry.reply = join(repliesFolder(), `${request.id}_${request.video}_${name}.${isJson(body) ? 'json' : 'txt'}`);
+      const what = entry.attempt === undefined ? name : `${name}-${entry.attempt}`;
+      entry.reply = join(repliesFolder(), `${request.id}_${request.video}_${what}.${isJson(body) ? 'json' : 'txt'}`);
       writeFileSync(entry.reply, body, { mode: 0o600 });
     }
     mkdirSync(storeRoot(), { recursive: true });
@@ -164,8 +168,6 @@ async function keepingFetch(input, init) {
   return response;
 }
 
-let youtube;
-
 // youtubei.js is the skill's own, pinned in package.json beside this script
 // and installed there with npm ci. It is loaded only here, on the first
 // request to YouTube, so the other functions work without it.
@@ -178,22 +180,131 @@ async function library() {
   }
 }
 
-// Starting a session is a request to YouTube too, made once per process.
+// A session is what youtubei.js gets from YouTube before it can ask about a
+// video: an anonymous visitor ID with the settings that go with it, and
+// YouTube's player script. Every request then carries the visitor ID. Started
+// afresh in every process, as before 2026-12-03, it made this computer a
+// stream of first-time visitors, each asking for a video at once: Claude Code
+// starts a process per command, the connector one per restart. Both refusals
+// seen that day ("Sign in to confirm you're not a bot") came on a fresh
+// session. So the session is kept in the store, in youtube-session/, and
+// every process, Claude Code's and the connector's alike, uses the same one:
+// to YouTube, one returning visitor, which this computer is. It is not a
+// sign-in; no Google account is involved. It has no age limit: it is replaced
+// only when YouTube keeps refusing it (see videoInfo).
+const sessionFolder = () => join(storeRoot(), 'youtube-session');
+const SESSION_FILE = 'innertube_session_data'; // youtubei.js's name for it
+
+// youtubei.js's cache interface, on files in sessionFolder: the session
+// data, and the player script under its version. A folder that cannot be
+// used leaves the session unkept, with a warning, as a record that cannot be
+// written does; the requests still work.
+class SessionFiles {
+  #warned = false;
+
+  get cache_dir() {
+    return sessionFolder();
+  }
+
+  #path(key) {
+    return join(sessionFolder(), basename(key));
+  }
+
+  #warn(error) {
+    if (!this.#warned) console.error(`The YouTube session could not be kept in ${sessionFolder()}: ${error.message}`);
+    this.#warned = true;
+  }
+
+  async get(key) {
+    try {
+      const data = await readFile(this.#path(key));
+      return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+    } catch (error) {
+      if (error.code !== 'ENOENT') this.#warn(error);
+      return undefined;
+    }
+  }
+
+  async set(key, value) {
+    try {
+      await mkdir(sessionFolder(), { recursive: true, mode: 0o700 });
+      // Written beside it and renamed, so that another process reading it
+      // at that moment gets the old file or the new one, never half of one.
+      const temporary = `${this.#path(key)}.${process.pid}.tmp`;
+      await writeFile(temporary, new Uint8Array(value), { mode: 0o600 });
+      await rename(temporary, this.#path(key));
+    } catch (error) {
+      this.#warn(error);
+    }
+  }
+
+  async remove(key) {
+    try {
+      await unlink(this.#path(key));
+    } catch (error) {
+      if (error.code !== 'ENOENT') this.#warn(error);
+    }
+  }
+}
+
+const sessionFiles = new SessionFiles();
+
+// When the kept session was last written, or null if there is none. This
+// tells a session read from the store from a new one, and a process when
+// another has replaced the session it is using.
+function keptSessionTime() {
+  try {
+    return statSync(join(sessionFolder(), SESSION_FILE)).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+// A fingerprint of the visitor ID, not the ID: enough for the records to show
+// whether two requests came from the same visitor.
+function visitor(youtube) {
+  const id = youtube.session?.context?.client?.visitorData;
+  return id ? createHash('sha256').update(id).digest('hex').slice(0, 8) : null;
+}
+
+// The session in use, and when the kept session it came from was written.
+let current;
+
+// Starting a session is a request to YouTube too, made only when this process
+// has none, or another process has replaced the kept one since: the
+// connector runs for days, and should use the session Claude Code renewed.
+// Its record says whether the session was the kept one or a new one.
 function session(request) {
-  // A session that failed to start is not kept: the connector is a
-  // long-running process, and the next call should try again.
-  youtube ??= library().then(async ({ Innertube }) => {
+  if (current?.kept !== undefined && current.kept !== keptSessionTime()) current = undefined;
+  if (current) return current.youtube;
+  const entry = {};
+  entry.youtube = library().then(async ({ Innertube }) => {
+    const before = keptSessionTime();
     const started = new Date();
     try {
-      const created = await Innertube.create({ fetch: keepingFetch });
-      record(request, 'session', started, { outcome: 'ok' });
+      const created = await Innertube.create({ fetch: keepingFetch, cache: sessionFiles });
+      entry.kept = keptSessionTime();
+      const kind = before !== null && before === entry.kept ? 'kept' : 'new';
+      record(request, 'session', started, { outcome: 'ok', session: kind, visitor: visitor(created) });
       return created;
     } catch (error) {
       record(request, 'session', started, { outcome: 'error', error: error.message });
       throw error;
     }
-  }).catch((error) => { youtube = undefined; throw error; });
-  return youtube;
+  }).catch((error) => {
+    // A session that failed to start is not kept: the next call tries again.
+    if (current === entry) current = undefined;
+    throw error;
+  });
+  current = entry;
+  return entry.youtube;
+}
+
+// Forgets the session, here and in the store, so that the next request starts
+// a new one, with a new visitor ID.
+async function renewSession() {
+  await sessionFiles.remove(SESSION_FILE);
+  current = undefined;
 }
 
 // What a reply about a video says, for its record.
@@ -218,28 +329,62 @@ function videoFacts(info) {
   return facts;
 }
 
+// YouTube's bot check: a reply without the video that asks the client to
+// sign in to confirm it is not a bot. Private and age-restricted videos ask
+// for a sign-in too, with their own reasons; asking again would not change
+// those answers, so they are not asked again.
+export function refused(info) {
+  return info.playability_status?.status === 'LOGIN_REQUIRED' && /not a bot/i.test(info.playability_status?.reason ?? '');
+}
+
+// When YouTube refuses, it is asked again after a pause, twice with each
+// session: twice with the session in use, then, if it refused both times,
+// twice with a new one, since a new session's first request has been
+// refused too (2026-12-03). Four tries at most, over about a minute. The pause
+// is a guess; the records will show whether it is long enough. Tests set it
+// to 0 through the environment.
+const TRIES_PER_SESSION = 2;
+const SESSIONS = 2;
+const PAUSE_SECONDS = Number(process.env.YOUTUBE_RETRY_PAUSE_SECONDS ?? 15);
+
 // The first of the two requests for captions: YouTube's reply about the
 // video, with its details and the list of its caption tracks, but no text.
 export async function videoInfo(id, request = newRequest('info', id)) {
-  const youtube = await session(request);
-  const reply = {};
-  const started = new Date();
-  let info;
-  try {
-    info = await pending.run(reply, () => youtube.getBasicInfo(id, { client: 'ANDROID_VR' }));
-  } catch (error) {
-    record(request, 'video', started, { outcome: 'error', http_status: reply.http_status ?? null, error: error.message }, reply.body);
-    throw error;
+  const tries = TRIES_PER_SESSION * SESSIONS;
+  for (let attempt = 1; ; attempt += 1) {
+    const youtube = await session(request);
+    const reply = {};
+    const started = new Date();
+    let info;
+    try {
+      info = await pending.run(reply, () => youtube.getBasicInfo(id, { client: 'ANDROID_VR' }));
+    } catch (error) {
+      record(request, 'video', started, { outcome: 'error', attempt, http_status: reply.http_status ?? null, error: error.message }, reply.body);
+      throw error;
+    }
+    const facts = { attempt, http_status: reply.http_status ?? null, ...videoFacts(info) };
+    if (refused(info) && attempt < tries) {
+      const renew = attempt % TRIES_PER_SESSION === 0;
+      const next = `asking again in ${PAUSE_SECONDS} seconds${renew ? ' with a new session' : ''}`;
+      record(request, 'video', started, { outcome: 'incomplete', ...facts, error: `YouTube refused: ${facts.reason}; ${next}` }, reply.body);
+      console.error(`YouTube refused to give this video's details (try ${attempt} of ${tries}: ${facts.reason}); ${next}`);
+      if (renew) await renewSession();
+      await sleep(PAUSE_SECONDS * 1000);
+      continue;
+    }
+    try {
+      if (refused(info)) {
+        throw new Error(`YouTube refused ${tries} times to give this video's details (${facts.status}: ${facts.reason}), `
+          + `the last ${TRIES_PER_SESSION} times with a new session; this says nothing about its captions. Try again later`);
+      }
+      answered(info);
+    } catch (error) {
+      record(request, 'video', started, { outcome: 'incomplete', ...facts, error: error.message }, reply.body);
+      throw error;
+    }
+    record(request, 'video', started, { outcome: 'ok', ...facts });
+    return info;
   }
-  const facts = { http_status: reply.http_status ?? null, ...videoFacts(info) };
-  try {
-    answered(info);
-  } catch (error) {
-    record(request, 'video', started, { outcome: 'incomplete', ...facts, error: error.message }, reply.body);
-    throw error;
-  }
-  record(request, 'video', started, { outcome: 'ok', ...facts });
-  return info;
 }
 
 // YouTube sometimes answers without the video: no title, no length, no

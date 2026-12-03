@@ -135,13 +135,20 @@ def caption_file(*pairs):
 
 class CaptionServer(http.server.BaseHTTPRequestHandler):
     """Serves caption files by path, and the stand-in's replies about videos
-    at /youtubei/v1/player?id=ID, as YouTube's player endpoint would."""
+    at /youtubei/v1/player?id=ID, as YouTube's player endpoint would. A video
+    given a list of replies gets them in turn, the last one from then on."""
     files = {}
     videos = {}
 
+    def reply_about(self, video):
+        replies = self.videos[video]
+        if not isinstance(replies, list):
+            return replies
+        return replies.pop(0) if len(replies) > 1 else replies[0]
+
     def do_GET(self):
         path, _, query = self.path.partition("?")
-        body = (json.dumps(self.videos[query.removeprefix("id=")]) if path == "/youtubei/v1/player"
+        body = (json.dumps(self.reply_about(query.removeprefix("id="))) if path == "/youtubei/v1/player"
                 else self.files[path]).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -153,8 +160,9 @@ class CaptionServer(http.server.BaseHTTPRequestHandler):
 
 
 def in_store(folder):
-    """The environment for a script whose store is folder, never the user's."""
-    return {**os.environ, "YOUTUBE_STORE": str(folder)}
+    """The environment for a script whose store is folder, never the user's,
+    and which asks YouTube again without a pause."""
+    return {**os.environ, "YOUTUBE_STORE": str(folder), "YOUTUBE_RETRY_PAUSE_SECONDS": "0"}
 
 
 def recorded(store):
@@ -191,12 +199,15 @@ class CommandTests(unittest.TestCase):
                     "basic_info": {"title": title, "author": "A channel", "duration": 125},
                     "captions": {"caption_tracks": tracks}, "streaming_data": {"adaptive_formats": audio}}
 
+        bot_check = {"playability_status": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"},
+                     "basic_info": {}}
         CaptionServer.videos = {
             "talkTalkTa1": video("A talk", "/talk"),
             "silentVide1": video("A silent video"),
             "emptyTrack1": video("A video with an empty track", "/empty"),
-            "signInVide1": {"playability_status": {"status": "LOGIN_REQUIRED",
-                                                   "reason": "Sign in to confirm you're not a bot"},
+            "signInVide1": bot_check,
+            "refusedOnc1": [bot_check, video("A talk refused once", "/talk")],
+            "privateVid1": {"playability_status": {"status": "LOGIN_REQUIRED", "reason": "This video is private"},
                             "basic_info": {}},
         }
         directory = tempfile.TemporaryDirectory()
@@ -205,11 +216,22 @@ class CommandTests(unittest.TestCase):
         library = self.folder / "node_modules" / "youtubei.js"
         library.mkdir(parents=True)
         (library / "package.json").write_text('{"name": "youtubei.js", "type": "module", "main": "index.js"}')
+        # Like youtubei.js, the stand-in reads the session from the cache it is
+        # given, and starts a new one, with a new visitor ID, only when the
+        # cache has none.
         (library / "index.js").write_text(
-            "export const Innertube = { async create({ fetch }) { return { async getBasicInfo(id) {\n"
-            f"  const response = await fetch(new Request('{base}/youtubei/v1/player?id=' + id));\n"
-            "  return JSON.parse(await response.text());\n"
-            "} }; } };\n")
+            "export const Innertube = { async create({ fetch, cache }) {\n"
+            "  let data = await cache.get('innertube_session_data');\n"
+            "  if (!data) {\n"
+            "    data = new TextEncoder().encode('visitor ' + Math.random()).buffer;\n"
+            "    await cache.set('innertube_session_data', data);\n"
+            "  }\n"
+            "  const visitorData = new TextDecoder().decode(data);\n"
+            "  return { session: { context: { client: { visitorData } } }, async getBasicInfo(id) {\n"
+            f"    const response = await fetch(new Request('{base}/youtubei/v1/player?id=' + id));\n"
+            "    return JSON.parse(await response.text());\n"
+            "  } };\n"
+            "} };\n")
         shutil.copy(SCRIPT, self.folder / SCRIPT.name)
         self.store = self.folder / "store"
 
@@ -228,8 +250,13 @@ class CommandTests(unittest.TestCase):
                       self.run_script("details", "silentVide1").stdout)
         result = self.run_script("details", "signInVide1")
         self.assertEqual((result.returncode, result.stdout), (1, ""))
-        self.assertEqual(result.stderr.strip(), "YouTube did not give this video's details (LOGIN_REQUIRED: Sign in "
-                         "to confirm you're not a bot); this says nothing about its captions. Try again in a minute")
+        self.assertEqual(result.stderr.strip().splitlines()[-1],
+                         "YouTube refused 4 times to give this video's details (LOGIN_REQUIRED: Sign in to confirm "
+                         "you're not a bot), the last 2 times with a new session; this says nothing about its "
+                         "captions. Try again later")
+        result = self.run_script("details", "privateVid1")
+        self.assertEqual(result.stderr.strip(), "YouTube did not give this video's details (LOGIN_REQUIRED: This video "
+                         "is private); this says nothing about its captions. Try again in a minute")
 
     def test_captions_for_a_range_are_printed_or_saved(self):
         url = "https://www.youtube.com/watch?v=talkTalkTa1"
@@ -269,15 +296,19 @@ class CommandTests(unittest.TestCase):
     def test_every_request_is_recorded_and_a_good_reply_is_not_kept(self):
         self.run_script("details", "talkTalkTa1")
         self.run_script("captions", "talkTalkTa1", "--start", "60")
-        # Each run is a new process, which starts its own session first.
+        # Each run is a new process, which needs a session first: the first
+        # starts one, and the second takes it up from the store.
         first, details, second, video, captions = recorded(self.store)
-        self.assertEqual([(line["request"], line["outcome"], line["command"]) for line in (first, second)],
-                         [("session", "ok", "details"), ("session", "ok", "captions")])
-        self.assertEqual({key: details[key] for key in ("request", "command", "video", "caller", "outcome", "http_status",
+        self.assertEqual([(line["request"], line["outcome"], line["command"], line["session"]) for line in (first, second)],
+                         [("session", "ok", "details", "new"), ("session", "ok", "captions", "kept")])
+        self.assertRegex(first["visitor"], r"^[0-9a-f]{8}$")
+        self.assertEqual(first["visitor"], second["visitor"])
+        self.assertEqual({key: details[key] for key in ("request", "command", "video", "caller", "outcome", "attempt",
+                                                        "http_status",
                                                         "status", "reason", "title", "length", "spoken_language",
                                                         "tracks", "captions")},
                          {"request": "video", "command": "details", "video": "talkTalkTa1", "caller": "claude-code",
-                          "outcome": "ok", "http_status": 200, "status": "OK", "reason": None, "title": "A talk",
+                          "outcome": "ok", "attempt": 1, "http_status": 200, "status": "OK", "reason": None, "title": "A talk",
                           "length": 125, "spoken_language": "en", "captions": "en",
                           "tracks": [{"language": "en", "kind": "asr", "name": "English (auto-generated)"}]})
         # A command's two requests share its ID; the second gets the caption file.
@@ -293,16 +324,74 @@ class CommandTests(unittest.TestCase):
         self.assertFalse((self.store / "youtube-replies").exists())
 
     def test_a_reply_without_the_video_is_recorded_with_its_reason_and_kept_whole(self):
-        self.run_script("details", "signInVide1")
+        self.run_script("details", "privateVid1")
         line = recorded(self.store)[-1]
-        self.assertEqual({key: line[key] for key in ("request", "outcome", "status", "reason", "title", "tracks")},
-                         {"request": "video", "outcome": "incomplete", "status": "LOGIN_REQUIRED",
-                          "reason": "Sign in to confirm you're not a bot", "title": None, "tracks": []})
+        self.assertEqual({key: line[key] for key in ("request", "outcome", "attempt", "status", "reason", "title", "tracks")},
+                         {"request": "video", "outcome": "incomplete", "attempt": 1, "status": "LOGIN_REQUIRED",
+                          "reason": "This video is private", "title": None, "tracks": []})
         self.assertNotIn("captions", line)
         reply = Path(line["reply"])
         self.assertEqual(reply.parent, self.store / "youtube-replies")
-        self.assertEqual(reply.name, f"{line['id']}_signInVide1_video.json")
-        self.assertEqual(json.loads(reply.read_text()), CaptionServer.videos["signInVide1"])
+        self.assertEqual(reply.name, f"{line['id']}_privateVid1_video-1.json")
+        self.assertEqual(json.loads(reply.read_text()), CaptionServer.videos["privateVid1"])
+
+    def test_the_session_is_kept_in_the_store_for_every_process(self):
+        self.run_script("details", "talkTalkTa1")
+        self.run_script("details", "talkTalkTa1")
+        sessions = [line for line in recorded(self.store) if line["request"] == "session"]
+        self.assertEqual([line["session"] for line in sessions], ["new", "kept"])
+        self.assertEqual(len({line["visitor"] for line in sessions}), 1)
+        folder = self.store / "youtube-session"
+        self.assertEqual([path.name for path in folder.iterdir()], ["innertube_session_data"])
+        self.assertEqual((folder.stat().st_mode & 0o777, (folder / "innertube_session_data").stat().st_mode & 0o777),
+                         (0o700, 0o600))
+
+    def test_a_refusal_is_asked_again_after_a_pause_with_the_same_session(self):
+        result = self.run_script("details", "refusedOnc1")
+        self.assertIn("Title: A talk refused once", result.stdout)
+        self.assertEqual(result.stderr.strip(), "YouTube refused to give this video's details (try 1 of 4: Sign in to "
+                         "confirm you're not a bot); asking again in 0 seconds")
+        session, refusal, answer = recorded(self.store)
+        self.assertEqual([(line["request"], line["outcome"], line.get("attempt")) for line in (session, refusal, answer)],
+                         [("session", "ok", None), ("video", "incomplete", 1), ("video", "ok", 2)])
+        self.assertEqual(Path(refusal["reply"]).name, f"{refusal['id']}_refusedOnc1_video-1.json")
+
+    def test_two_refusals_renew_the_session_and_four_end_in_an_error_that_says_nothing_about_captions(self):
+        self.run_script("details", "talkTalkTa1")
+        result = self.run_script("details", "signInVide1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("(try 2 of 4: Sign in to confirm you're not a bot); asking again in 0 seconds with a new session",
+                      result.stderr)
+        lines = recorded(self.store)[2:]
+        self.assertEqual([(line["request"], line.get("session"), line.get("attempt"), line["outcome"]) for line in lines],
+                         [("session", "kept", None, "ok"), ("video", None, 1, "incomplete"),
+                          ("video", None, 2, "incomplete"), ("session", "new", None, "ok"),
+                          ("video", None, 3, "incomplete"), ("video", None, 4, "incomplete")])
+        kept, renewed = lines[0], lines[3]
+        self.assertNotEqual(kept["visitor"], renewed["visitor"])
+        self.assertEqual(sorted(Path(line["reply"]).name.split("_")[-1] for line in lines if line["request"] == "video"),
+                         ["video-1.json", "video-2.json", "video-3.json", "video-4.json"])
+        # The next process takes up the new session.
+        self.run_script("details", "talkTalkTa1")
+        self.assertEqual((recorded(self.store)[-2]["session"], recorded(self.store)[-2]["visitor"]),
+                         ("kept", renewed["visitor"]))
+
+    def test_a_long_running_process_takes_up_a_session_another_process_renewed(self):
+        caller = """
+const { videoDetails } = await import(process.argv[2]);
+const { utimesSync, writeFileSync } = await import('node:fs');
+await videoDetails('talkTalkTa1', { caller: 'connector' });
+await videoDetails('talkTalkTa1', { caller: 'connector' });
+const kept = process.argv[3] + '/youtube-session/innertube_session_data';
+writeFileSync(kept, 'a visitor from another process');
+utimesSync(kept, new Date(), new Date(Date.now() + 60000));
+await videoDetails('talkTalkTa1', { caller: 'connector' });
+"""
+        subprocess.run(["node", "--input-type=module", "-e", caller, "unused", str(self.folder / SCRIPT.name),
+                        str(self.store)], capture_output=True, text=True, check=True, env=in_store(self.store))
+        sessions = [line for line in recorded(self.store) if line["request"] == "session"]
+        self.assertEqual([line["session"] for line in sessions], ["new", "kept"])
+        self.assertNotEqual(sessions[0]["visitor"], sessions[1]["visitor"])
 
     def test_an_empty_caption_file_is_recorded_and_kept(self):
         self.run_script("captions", "emptyTrack1")
@@ -318,6 +407,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("Title: A talk", result.stdout)
         self.assertIn(f"This request to YouTube could not be recorded in {blocked}", result.stderr)
+        self.assertIn(f"The YouTube session could not be kept in {blocked / 'youtube-session'}", result.stderr)
 
     def test_the_caller_is_recorded(self):
         caller = """

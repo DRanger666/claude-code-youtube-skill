@@ -117,8 +117,8 @@ names, settings and commands are described in
 the store as `README.md` when it makes the store, and again whenever the
 skill's copy changes, so the folder itself says how to read it.
 
-Only the media and Gemini's answers are kept: captions and video details can be
-fetched again for free, and clips and stills are cut again in a second. Every
+Only the media, Gemini's answers and the YouTube session (below) are kept:
+captions and video details can be fetched again for free, and clips and stills are cut again in a second. Every
 answer is kept, one-off questions too, since each one was paid for. A request
 identical to one in progress waits for it and uses its answer (`--repeat` sends
 it anyway). The video ID is checked to be exactly 11 characters of
@@ -140,6 +140,35 @@ free, marking any used in the last 24 hours and leaving out the requested video
 and any with a request running. The caller asks the user; with the user's
 agreement, `--allow-over-media-limit` allows that one download. The disk is
 never left with less than `min_free_gb` free.
+
+## The YouTube session
+
+Before youtubei.js can ask YouTube about a video it starts a session: YouTube
+gives it an anonymous visitor ID with some settings, and it fetches YouTube's
+player script. Every request then carries that visitor ID, as a browser's
+requests carry its cookie. Until 2026-12-03 every process started its own, so
+to YouTube this computer was a stream of first-time visitors, each asking for
+a video at once: Claude Code starts a process per command, and the connector
+one per restart. Both refusals seen that day ("Sign in to confirm you're not a
+bot", once in a claude.ai chat, which made Claude pay Gemini for a transcript
+the captions already gave) came on a fresh session.
+
+So `scripts/youtube_video.mjs` keeps the session in the store's
+`youtube-session/` (mode `0700`, files `0600`), and Claude Code and the
+connector use the same one: one returning visitor, which this computer is. A
+long-running connector notices when another process has replaced it and takes
+up the new one. It is not a sign-in: no Google account is involved. A kept
+session starts in 0.2 seconds; a new one took 1.5 seconds, and 16 before
+the refusals.
+
+It has no age limit. It is replaced only when YouTube keeps refusing: a reply
+with the bot check is asked again after 15 seconds; after two refusals the
+session is deleted and the video asked for twice more with a new one, since a
+new session's first request has been refused too. Four refusals, over about a
+minute, end in an error that says it says nothing about the captions. Private
+and age-restricted videos also ask for a sign-in, with their own reasons, and
+are not asked again. The 15 seconds are a guess, to be checked against the
+records.
 
 ## Media: each video downloaded once, whole
 
@@ -273,7 +302,9 @@ as one JSON line in the store's `youtube-requests.jsonl` (mode `0600`), by
 `scripts/youtube_video.mjs`, which Claude Code and the connector both use.
 Captions take two requests: `video` (the details and the list of caption
 tracks) and `captions` (the chosen track's file); a process's first request
-also starts a `session`. A record holds the command's `id` (shared by its
+also needs a `session`, whose record says whether it was the `kept` one or a
+`new` one, with `visitor`, a fingerprint of its visitor ID (not the ID).
+A `video` record's `attempt` counts the tries (see The YouTube session). A record holds the command's `id` (shared by its
 requests), the time, the request, the command, the video, who asked and how
 long it took; its `outcome`: `ok`, `incomplete` (YouTube replied, but the reply
 fails the checks, such as a reply without the video or a caption file without
@@ -282,7 +313,7 @@ status, YouTube's `status` and `reason`, the title, length, spoken language,
 the caption tracks listed and the one chosen; for `captions`, the track, the
 HTTP status, the size and how many caption lines had text. YouTube's whole
 reply to a request that was not ok is kept in `youtube-replies/` (mode
-`0600`), and `reply` names its file; a reply that was ok is not kept, since it
+`0600`), one file for each try, and `reply` names its file; a reply that was ok is not kept, since it
 is large and its record holds what was read from it. Recording never stops a
 request: if the store cannot be written, a warning says the record is
 missing. For example, every request that was not ok:
