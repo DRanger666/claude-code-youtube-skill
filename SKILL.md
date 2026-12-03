@@ -107,7 +107,8 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" show -- VIDEO_ID
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" read -- VIDEO_ID NAME
 ```
 
-`show` lists each answer with its span, settings, date and cost:
+`show` lists each answer with its span, settings, date and, for a request that
+reached Gemini, how long it took, its finish reason, tokens and cost:
 `transcript_START-ENDs_ID.json`, `question_START-ENDs_ID.md` or
 `stills_TIMESs_ID.md`, with times in seconds. `read` with `NAME.record.json`
 gives the full record, the prompt included. If an answer covers what you need,

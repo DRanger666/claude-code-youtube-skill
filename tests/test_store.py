@@ -190,8 +190,29 @@ class ListingTests(StoreTest):
         self.assertIn("stills_5-6s_y.md  [failed]  stills at 5s, 6s;", lines[6])
         self.assertIn("error: Gemini overloaded", lines[6])
         self.assertIn("transcript_0-60s_20261130T101500Z-ab12.json  [ok]  transcript 0-60s; "
-                      "google/gemini-4-hydrogen; thinking medium; made 20261130; $0.0123; current prompt", lines[7])
+                      "google/gemini-4-hydrogen; thinking medium; made 20261130; cost $0.0123; current prompt", lines[7])
         self.assertIn("OLDER prompt (v2)", lines[8])
+
+    def test_a_finished_request_shows_how_it_ended_as_its_summary_line_does(self):
+        import gemini_video
+        usage = {"prompt_tokens": 3084, "completion_tokens": 1981, "total_tokens": 5065, "cost": 0.019518,
+                 "prompt_tokens_details": {"audio_tokens": 1807, "video_tokens": 0},
+                 "completion_tokens_details": {"reasoning_tokens": 1346}}
+        self.answer("DStYkSO4Cc0", "transcript_120-180s_x.json", seconds=13.5, finish_reason="STOP", usage=usage)
+        outcome = ("finish STOP; tokens: input 3084 (audio 1807), thinking 1346, answer 635, total 5065; "
+                   "cost $0.0195")
+        self.assertIn(f"; made 20261130; took 13.5s; {outcome}", store.show("DStYkSO4Cc0").splitlines()[-1])
+        record = {"id": "x", "outcome": "ok", "seconds": 13.5, "model": "m", "thinking_level": "medium",
+                  "max_output_tokens": None, "finish_reason": "STOP", "usage": usage}
+        self.assertTrue(gemini_video.summary_line(record).endswith(f"; {outcome}"))
+
+    def test_an_imported_record_shows_only_what_it_has(self):
+        google_usage = {"promptTokenCount": 4787, "candidatesTokenCount": 1329, "thoughtsTokenCount": 1841}
+        self.answer("DStYkSO4Cc0", "transcript_0-60s_x.json", finish_reason="STOP", usage=google_usage)
+        self.answer("DStYkSO4Cc0", "transcript_60-120s_y.json", usage={})
+        lines = store.show("DStYkSO4Cc0").splitlines()
+        self.assertTrue(lines[-2].endswith("; made 20261130; finish STOP"), lines[-2])
+        self.assertTrue(lines[-1].endswith("; made 20261130"), lines[-1])
 
     def test_answers_are_listed_by_kind_then_by_time_in_the_video(self):
         for name in ("transcript_1110-1230s_a.json", "transcript_120-240s_b.json", "stills_12.5s_c.md",

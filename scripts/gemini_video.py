@@ -604,20 +604,7 @@ def summary_line(record):
         f"output limit {record['max_output_tokens'] or 'model maximum'}"
     )
     if "finish_reason" in record:
-        usage = record["usage"]
-        details = usage.get("prompt_tokens_details") or {}
-        by_kind = ", ".join(f"{kind} {details[f'{kind}_tokens']}" for kind in ("video", "audio", "image")
-                            if details.get(f"{kind}_tokens"))
-        thinking = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
-        cost = usage.get("cost")
-        line += (
-            f"; finish {record['finish_reason']}; tokens: input {usage.get('prompt_tokens', 0)}"
-            + (f" ({by_kind})" if by_kind else "")
-            + f", thinking {thinking}"
-            + f", answer {usage.get('completion_tokens', 0) - thinking}"
-            + f", total {usage.get('total_tokens', 0)}"
-            + (f"; cost ${cost:.4f}" if cost is not None else "")
-        )
+        line += f"; {store.outcome_text(record)}"
     return line
 
 

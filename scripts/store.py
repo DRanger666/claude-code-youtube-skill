@@ -347,6 +347,27 @@ def answers(video):
     return found
 
 
+def outcome_text(record):
+    """How a request that reached Gemini ended: its finish reason, its token
+    counts (from OpenRouter's usage) and its cost; whatever the record has of
+    these, so an imported record with only a cost gives only that."""
+    usage = record.get("usage") or {}
+    parts = []
+    if "finish_reason" in record:
+        parts.append(f"finish {record['finish_reason']}")
+    if "prompt_tokens" in usage:
+        details = usage.get("prompt_tokens_details") or {}
+        by_kind = ", ".join(f"{kind} {details[f'{kind}_tokens']}" for kind in ("video", "audio", "image")
+                            if details.get(f"{kind}_tokens"))
+        thinking = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
+        parts.append(f"tokens: input {usage['prompt_tokens']}" + (f" ({by_kind})" if by_kind else "")
+                     + f", thinking {thinking}, answer {usage.get('completion_tokens', 0) - thinking}"
+                     + f", total {usage.get('total_tokens', 0)}")
+    if usage.get("cost") is not None:
+        parts.append(f"cost ${usage['cost']:.4f}")
+    return "; ".join(parts)
+
+
 def answer_line(name, record, state, current_prompt=None):
     """One answer, with what a later session needs to judge it."""
     if record is None:
@@ -355,11 +376,12 @@ def answer_line(name, record, state, current_prompt=None):
         what = "stills at " + ", ".join(f"{time:g}s" for time in record.get("stills", {}).get("asked", []))
     else:
         what = f"{record.get('mode')} {record.get('start')}-{record.get('end')}s"
-    usage = record.get("usage") or {}
     parts = [what, record.get("model") or "model unknown", f"thinking {record.get('thinking_level') or 'unknown'}",
              f"made {record['id'][:8]}" if record.get("id") else "date unknown"]
-    if usage.get("cost") is not None:
-        parts.append(f"${usage['cost']:.4f}")
+    if record.get("seconds") is not None:
+        parts.append(f"took {record['seconds']:.1f}s")
+    if outcome_text(record):
+        parts.append(outcome_text(record))
     if record.get("imported"):
         parts.append(f"imported from {record['imported'].get('from')}: {record['imported'].get('note', '')}")
     if record.get("mode") == "transcript" and current_prompt:
