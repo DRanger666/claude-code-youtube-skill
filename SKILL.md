@@ -189,14 +189,17 @@ then one line per stretch of speech, `[MM:SS.mmm] S0: text`, with times in the
 video. Read the header and pass on what it says:
 
 - Speakers are numbered by the model (`S0`, `S1`, ...), not named, and the
-  numbers hold only within one transcript. Name them only from what is said
-  (a host introducing a guest) or what the user tells you, and say so. Speaker
-  changes can be missed: a short reply inside a long turn may be given to the
-  wrong speaker.
+  numbers hold only within one transcript. One person can get two numbers
+  (in the debate's whole transcript the host was S0, then S3). Name speakers
+  only from what is said (a host introducing a guest) or what the user tells
+  you, and say so. Speaker changes can be missed: a short reply inside a long
+  turn may be given to the wrong speaker.
 - The model does not mark doubt: every word reads as certain, clear or not.
   Judge the words yourself as for a Gemini transcript (words that cannot be
   what was said, names to look up; see "Thinking level for a transcript"
-  below), and tell the user that the transcript is unverified.
+  below), and tell the user that the transcript is unverified. The same audio
+  sent again came back with a few words different, some changing the meaning,
+  so a second request is no check on the first.
 - It writes what was said, fillers included, and in mixed speech often writes
   each language in its own script (English words in Latin letters inside
   Bengali). The language it detected is in the header.

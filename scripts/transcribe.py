@@ -14,8 +14,9 @@ labels on. Without --start and --end the whole video goes in one request; a
 The model returns segments with start and end times and a speaker number, and
 every word with its times. It does not mark doubt: no confidence per word
 or segment came back, so unlike Gemini's transcripts nothing tells a clear
-word from a guessed one. Speakers are numbered by the model (S0, S1, ...),
-not named, and the numbers hold only within one request.
+word from a guessed one, and the same audio sent twice came back with a few
+words different. Speakers are numbered by the model (S0, S1, ...), not named;
+the numbers hold only within one request, and one person can get two.
 
 The answer is saved in the store (store.py), in the video's answers folder,
 as speech_START-ENDs_ID.md: one line per stretch of speech, "[MM:SS.mmm]
@@ -182,9 +183,10 @@ def readable(reply, video, start, end, model):
         "",
         f"Times are in the video. Speakers are numbered by the model ({len(speakers)} heard: "
         + (", ".join(f"S{speaker}" for speaker in speakers) or "none labelled")
-        + "), not named; the numbers hold only within this transcript. Language detected: "
+        + "), not named; the numbers hold only within this transcript, and one person can get two. "
+        + "Language detected: "
         + f"{reply.get('language') or 'not given'}. The model does not mark doubt: every word reads as "
-        "certain, clear or not.",
+        "certain, clear or not, and the same audio sent again can come back with some words different.",
         "",
     ]
     words = reply.get("words") or []
