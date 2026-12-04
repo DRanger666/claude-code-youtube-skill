@@ -28,7 +28,7 @@ holds for it. Change this list whenever the skill's needs change.
   skill reads no captions through it.
 - **Network:** YouTube, for downloads, for a video's details and captions
   (`scripts/youtube_video.mjs`), and for the MCP server's YouTube Data API
-  calls; OpenRouter, for Gemini.
+  calls; OpenRouter, for Gemini and for the speech-to-text model.
 - **Keys and accounts:** an OpenRouter key in
   `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/openrouter.env` (mode `0600`),
   or `OPENROUTER_API_KEY` in the environment. Every Gemini request is paid, and
@@ -39,8 +39,9 @@ holds for it. Change this list whenever the skill's needs change.
   - the store, `~/YouTube_store` (or `$YOUTUBE_STORE`), made on first use with
     its `README.md` (the layout, rewritten when the skill's copy,
     `scripts/STORE_README.md`, changes) and `settings.json`;
-  - in the store, each video's media and every Gemini answer and its record;
-    a line for every request to Gemini and to YouTube; YouTube's whole reply
+  - in the store, each video's media and every answer, from Gemini or the
+    speech-to-text model, and its record; a line for every request to Gemini,
+    to the speech-to-text model and to YouTube; YouTube's whole reply
     to each request that was not ok; the YouTube session, shared with the
     web connector;
   - clips and stills in the system's temporary folder, deleted after each
@@ -64,7 +65,8 @@ For each video, use these in order and stop once the task is answered:
 
 1. The video's captions, in the language spoken in it.
 2. Saved Gemini material.
-3. A new Gemini request, only for what is still missing.
+3. A new request, only for what is still missing: a transcript from the
+   speech-to-text model (below), or Gemini for anything else.
 
 ## A video's details and captions
 
@@ -98,7 +100,7 @@ Tell these answers apart:
   times", the script has already asked again for about a minute, with a new
   session; tell the user, and try again later only if they want. Otherwise
   try again in a minute, and tell the user if it keeps happening. Never
-  treat it as a video without captions, and never ask Gemini for the speech
+  treat it as a video without captions, and never ask for a transcript
   because of it. Every request
   to YouTube is recorded in the store's `youtube-requests.jsonl`, and the
   whole reply to one that was not ok in `youtube-replies/` (the store's
@@ -110,8 +112,8 @@ Tell these answers apart:
 - "no usable captions" in the details is YouTube's answer about the video: it
   has no captions, or none in the spoken language (the reason names the
   captions it has), or it does not report its spoken language and has several.
-  Then Gemini can transcribe it (below); when other captions exist, ask the
-  user whether to use them instead.
+  Then the speech-to-text model can transcribe it (below); when other
+  captions exist, ask the user whether to use them instead.
 - "No captions from S to E seconds" means that range lies outside the
   captions; the message says where they are.
 
@@ -156,13 +158,58 @@ span, its state when not ok, and the kept media. `show` lists each answer with
 its span, settings, date and, for a request that reached Gemini, how long it
 took, its finish reason, tokens and cost:
 `transcript_START-ENDs_ID.json`, `question_START-ENDs_ID.md` or
-`stills_TIMESs_ID.md`, with times in seconds. `read` with `NAME.record.json`
+`stills_TIMESs_ID.md` from Gemini, `speech_START-ENDs_ID.md` from the
+speech-to-text model, with times in seconds. `read` with `NAME.record.json`
 gives the full record, the prompt included. If an answer covers what you need,
 read it and do not call Gemini. A transcript marked `OLDER prompt` was made
 with an earlier transcript prompt; it is still usable, but tell the user. A
 `partial` answer was cut off and a `failed` one has only its record; do not rely
 on either. A `running` request is still going: wait for it rather than sending
 it again.
+
+## Speech-to-text transcript
+
+A video without usable captions is transcribed by Microsoft's MAI-Transcribe
+2.5, a speech-to-text model, through the same OpenRouter key:
+
+```sh
+python3 "${CLAUDE_SKILL_DIR}/scripts/transcribe.py" --video-url URL
+```
+
+Without `--start` and `--end` (seconds) it sends the whole video's sound in one
+request: a 45-minute Bengali debate took 19 seconds and cost $0.076. It costs
+$0.10 an hour of audio, a price Microsoft gives until the end of 2026. Longer
+audio than 45 minutes in one request has not been tried; if a long video is
+refused, send it in parts with `--start` and `--end`. The first request on a
+video downloads it, as for Gemini (below).
+
+The answer is saved in the store as `speech_START-ENDs_ID.md`, named on the
+first stderr line, and printed (or copied with `--output FILE`): a short header,
+then one line per stretch of speech, `[MM:SS.mmm] S0: text`, with times in the
+video. Read the header and pass on what it says:
+
+- Speakers are numbered by the model (`S0`, `S1`, ...), not named, and the
+  numbers hold only within one transcript. Name them only from what is said
+  (a host introducing a guest) or what the user tells you, and say so. Speaker
+  changes can be missed: a short reply inside a long turn may be given to the
+  wrong speaker.
+- The model does not mark doubt: every word reads as certain, clear or not.
+  Judge the words yourself as for a Gemini transcript (words that cannot be
+  what was said, names to look up; see "Thinking level for a transcript"
+  below), and tell the user that the transcript is unverified.
+- It writes what was said, fillers included, and in mixed speech often writes
+  each language in its own script (English words in Latin letters inside
+  Bengali). The language it detected is in the header.
+
+The whole reply, with every word's start and end time, is kept beside the
+answer as `NAME.reply.json`, for finding the exact second a word was said.
+Each request's record is `NAME.record.json`, and every request is one line in
+the store's `speech-requests.jsonl`. Errors are handled as for Gemini (below):
+an error ending in "[OpenRouter's details: ...]" says what OpenRouter said.
+
+Gemini's transcript (below) costs more and goes in clips, but marks doubt word
+by word. Use it instead when the user asks, or for a stretch where knowing
+which words were unclear matters.
 
 ## Gemini
 
@@ -364,6 +411,7 @@ the keys are: Requirements). Do not run `claude mcp get youtube`, which prints `
 
 ## Answering
 
-Cite captions with timestamped YouTube links. Label what came from Gemini.
+Cite captions with timestamped YouTube links. Label what came from Gemini or
+the speech-to-text model.
 Separate observation from inference, and say when only part of a video was
 processed.

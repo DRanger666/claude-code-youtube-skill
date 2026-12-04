@@ -1,9 +1,10 @@
 # Claude Code YouTube Skill
 
 The `work-with-youtube` skill lets Claude Code read YouTube videos. It reads a
-video's captions in the language spoken in it first, and asks Gemini, through
-OpenRouter, only about what captions cannot supply, such as a slide, a board,
-or a video with no captions.
+video's captions in the language spoken in it first. For a video with no
+usable captions, a speech-to-text model transcribes the sound; Gemini answers
+what captions cannot supply, such as a slide or a board. Both go through
+OpenRouter.
 
 It comes from [`codex-youtube-skill`](https://github.com/DRanger666/codex-youtube-skill),
 which began as a ChatGPT Work skill. The shared history is kept here, and much of
@@ -240,6 +241,39 @@ or misleading, and a transcript keeps what they said.
 On 2026-11-20 the same 60-second clip took 7,202 input tokens as video and
 2,813 as audio, with transcripts that matched: video frames cost 75 tokens a
 second and the audio 30.
+
+## Speech-to-text transcripts
+
+`scripts/transcribe.py` sends a video's sound to Microsoft's MAI-Transcribe 2.5
+through OpenRouter's `/audio/transcriptions`, with the same key: the clip cut
+from the kept audio track as for a Gemini transcript (mono MP3, 32 kbps), Azure
+as the only provider, speaker labels on, `verbose_json` with segment and word
+times. The whole video goes in one request unless `--start` and `--end` are
+given. The readable answer (`speech_START-ENDs_ID.md`) gives one line per
+stretch of speech with its time and speaker number; a segment over 30 seconds
+is split at sentence ends by its words' times. The whole reply is kept beside
+it (`NAME.reply.json`), with times moved to the video's.
+
+It was added because OpenRouter stopped serving Google's models to this
+account on 2026-12-04, which left the skill without a way to transcribe, and
+because it is cheap and fast: $0.10 an hour of audio (Microsoft's price until
+the end of 2026), against Gemini's clips. Microsoft's own figures put it first
+among the models it compared on Bengali and Hindi, ahead of Gemini 3.5
+Transcribe and ElevenLabs Scribe v2; no independent test of it on those
+languages was found. What the route relies on was checked on 2026-12-05
+(`2026-12-05-mai-transcribe` in the experiments): 2 minutes of the Bengali
+debate in 5.4 s for $0.0034, and the whole 45.5-minute debate in one request,
+a 14.6 MB body, in 18.9 s for $0.076, with 5 speakers, no gap over 5 seconds,
+and times in order. Its accuracy has not been measured here.
+
+What it does not give: doubt. The reply has no confidence for words or
+segments, so nothing marks an unclear word, unlike Gemini's `{word?}`. The
+transcript says so in its header, and SKILL.md has Claude judge the words and
+tell the user it is unverified; Gemini's transcript stays available for a
+stretch where doubt matters. Speakers are numbers, not names, and hold only
+within one request. Not built: keyword lists for names and terms
+(`phraseList` on Azure), a language hint, and splitting audio longer than
+45 minutes, none of which has been tried.
 
 ## Questions about a clip
 

@@ -42,6 +42,8 @@ DEFAULT_SETTINGS = {"max_media_gb": 5, "min_free_gb": 5}
 MB_PER_MINUTE = 9
 RECENT_SECONDS = 24 * 3600
 RECORD = ".record.json"
+# A speech-to-text answer's whole reply, with every word's times (transcribe.py).
+REPLY = ".reply.json"
 STATES = (".running", ".partial")
 
 
@@ -55,6 +57,10 @@ def root():
 
 def requests_file():
     return root() / "gemini-requests.jsonl"
+
+
+def speech_requests_file():
+    return root() / "speech-requests.jsonl"
 
 
 def video_id(text):
@@ -324,7 +330,7 @@ def answers(video):
         name = entry.name
         if name.startswith("."):
             continue
-        for suffix in (RECORD, *STATES):
+        for suffix in (RECORD, REPLY, *STATES):
             if name.endswith(suffix):
                 name = name[:-len(suffix)]
                 break
@@ -376,8 +382,10 @@ def answer_line(name, record, state, current_prompt=None):
         what = "stills at " + ", ".join(f"{time:g}s" for time in record.get("stills", {}).get("asked", []))
     else:
         what = f"{record.get('mode')} {record.get('start')}-{record.get('end')}s"
-    parts = [what, record.get("model") or "model unknown", f"thinking {record.get('thinking_level') or 'unknown'}",
-             f"made {record['id'][:8]}" if record.get("id") else "date unknown"]
+    parts = [what, record.get("model") or "model unknown"]
+    if record.get("mode") != "speech":  # a speech-to-text model does not think
+        parts.append(f"thinking {record.get('thinking_level') or 'unknown'}")
+    parts.append(f"made {record['id'][:8]}" if record.get("id") else "date unknown")
     if record.get("seconds") is not None:
         parts.append(f"took {record['seconds']:.1f}s")
     if outcome_text(record):
@@ -513,7 +521,7 @@ def delete_answer(video, name):
     base = name.removesuffix(RECORD).removesuffix(".partial")
     if base in running(video):
         raise StoreError(f"{base} is still running")
-    paths = [gemini_folder(video) / f"{base}{suffix}" for suffix in ("", RECORD, ".partial")]
+    paths = [gemini_folder(video) / f"{base}{suffix}" for suffix in ("", RECORD, REPLY, ".partial")]
     if not any(path.is_file() for path in paths):
         answer_path(video, name)  # raises with the reason
     for path in paths:

@@ -1,9 +1,10 @@
 # YouTube store
 
 The work-with-youtube skill keeps here what took money or time to get: each
-YouTube video's downloaded media and every answer Gemini gave about it. It
-also records every request it makes to Gemini and to YouTube, and keeps its
-YouTube session. The
+YouTube video's downloaded media, every answer Gemini gave about it, and
+every transcript a speech-to-text model made of it. It also records every
+request it makes to Gemini, to the speech-to-text model and to YouTube, and
+keeps its YouTube session. The
 skill writes this file and rewrites it when its own copy changes, so edits made
 here are lost; the copy is `scripts/STORE_README.md` in the skill.
 
@@ -12,6 +13,7 @@ YouTube_store/
   README.md                  this file
   settings.json              the disk limits, which you can change
   gemini-requests.jsonl      every Gemini request, one JSON record per line
+  speech-requests.jsonl      every speech-to-text request, one JSON record per line
   youtube-requests.jsonl     every request to YouTube, one JSON record per line
   youtube-replies/           YouTube's whole reply to each request that was not ok
   youtube-session/           the YouTube session Claude Code and the connector share
@@ -21,9 +23,10 @@ YouTube_store/
       media/
         video.EXT            the video stream, 720p or the best below, no sound
         audio.EXT            the audio track
-      gemini/
+      gemini/                the answers, from Gemini and the speech-to-text model
         NAME                 an answer
         NAME.record.json     its record: what was asked, the settings, the cost
+        NAME.reply.json      a speech-to-text answer's whole reply, every word's times
         NAME.partial         an answer that was cut off (no NAME then)
         NAME.running         a request still in progress
 ```
@@ -38,6 +41,7 @@ asked (the request's ID, a UTC time and 4 random hex digits):
 transcript_START-ENDs_ID.json     a transcript of START to END seconds
 question_START-ENDs_ID.md         an answer to a question about that clip
 stills_TIMESs_ID.md               an answer about the frames at those times
+speech_START-ENDs_ID.md           a speech-to-text transcript of START to END seconds
 ```
 
 A request that failed after reaching Gemini leaves only `NAME.record.json`.
