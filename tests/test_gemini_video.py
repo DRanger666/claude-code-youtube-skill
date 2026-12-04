@@ -53,7 +53,7 @@ class CallGeminiTests(unittest.TestCase):
     def test_each_attempt_is_recorded_and_logged_without_the_key(self):
         self.call([(503, {"error": {"message": "high demand"}}), OK])
         self.assertEqual(self.attempts, [
-            {"status": 503, "seconds": 0.0, "error": "high demand"},
+            {"status": 503, "seconds": 0.0, "error": "high demand", "reply": {"error": {"message": "high demand"}}},
             {"status": 200, "seconds": 0.0},
         ])
         self.assertEqual(self.logged, ["attempt 1: 503 in 0.0s: high demand", "attempt 2: 200 in 0.0s"])
@@ -71,7 +71,8 @@ class CallGeminiTests(unittest.TestCase):
 
     def test_an_answer_without_a_choice_is_retried(self):
         self.call([(200, {"error": {"message": "upstream failed"}}), OK])
-        self.assertEqual(self.attempts[0], {"status": 502, "seconds": 0.0, "error": "upstream failed"})
+        self.assertEqual(self.attempts[0], {"status": 502, "seconds": 0.0, "error": "upstream failed",
+                                            "reply": {"error": {"message": "upstream failed"}}})
 
     def test_exhausted_retries_say_to_try_again_later(self):
         overloaded = (503, {"error": {"message": "high demand"}})
@@ -94,6 +95,67 @@ class CallGeminiTests(unittest.TestCase):
         with self.assertRaisesRegex(gemini_video.GeminiError, r"^OpenRouter balance too low \(402\): This request "
                                                               r"requires at least \$1.00 in balance for video; top up"):
             self.call([(402, {"error": {"message": message}})])
+
+
+    def test_a_refusal_keeps_the_whole_reply_and_its_details_go_into_the_error(self):
+        # As OpenRouter refused stills on 2026-12-04; only the message was kept
+        # then, so whether a provider was named could not be told afterwards.
+        refusal = {"error": {"message": "The request is prohibited due to a violation of provider Terms Of Service.",
+                             "code": 403, "metadata": {"provider_name": None}}, "user_id": "user_x"}
+        with self.assertRaises(gemini_video.GeminiError) as raised:
+            self.call([(403, refusal)])
+        self.assertEqual(str(raised.exception), "Gemini request failed (403): The request is prohibited due to a "
+                         "violation of provider Terms Of Service. [OpenRouter's details: "
+                         '{"code": 403, "metadata": {"provider_name": null}}]')
+        self.assertEqual(self.attempts[0]["reply"], refusal)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_long_details_are_cut_in_the_error_and_kept_whole_in_the_record(self):
+        flagged = {"error": {"message": "Input flagged", "code": 403, "metadata": {
+            "reasons": ["violence"], "flagged_input": "x" * 2000, "provider_name": "Google AI Studio",
+            "model_slug": "google/gemini-4-hydrogen"}}}
+        with self.assertRaises(gemini_video.GeminiError) as raised:
+            self.call([(403, flagged)])
+        message = str(raised.exception)
+        self.assertIn('"reasons": ["violence"]', message)
+        self.assertIn("… (whole in the record)]", message)
+        self.assertLess(len(message), 800)
+        self.assertEqual(self.attempts[0]["reply"], flagged)
+
+    def test_exhausted_retries_give_the_last_details(self):
+        overloaded = (503, {"error": {"message": "high demand", "code": 503,
+                                      "metadata": {"provider_name": "Google AI Studio"}}})
+        with self.assertRaisesRegex(gemini_video.GeminiError, r'high demand \[OpenRouter\'s details: \{"code": 503, '
+                                                              r'"metadata": \{"provider_name": "Google AI Studio"\}\}\]; '
+                                                              r"try again in a few minutes$"):
+            self.call([overloaded] * 5)
+        self.assertTrue(all("reply" in attempt for attempt in self.attempts))
+
+
+class PostTests(unittest.TestCase):
+    def post_raising(self, error):
+        def urlopen(*args, **kwargs):
+            raise error
+        with mock.patch.object(gemini_video.urllib.request, "urlopen", urlopen):
+            return gemini_video.post("the-key", {})
+
+    def http_error(self, status, body):
+        import io
+        return gemini_video.urllib.error.HTTPError(gemini_video.ENDPOINT, status, "x", {}, io.BytesIO(body))
+
+    def test_an_error_reply_is_returned_whole(self):
+        body = {"error": {"message": "no", "code": 403, "metadata": {"provider_name": None}}, "user_id": "u"}
+        self.assertEqual(self.post_raising(self.http_error(403, json.dumps(body).encode())), (403, body))
+
+    def test_a_reply_that_is_not_json_is_kept_as_it_came(self):
+        status, reply = self.post_raising(self.http_error(502, b"<html>Bad gateway</html>"))
+        self.assertEqual((status, reply), (502, {"raw": "<html>Bad gateway</html>"}))
+        self.assertIn("[OpenRouter's details: {\"raw\": \"<html>Bad gateway</html>\"}]",
+                      str(gemini_video.failure(502, "", reply)))
+
+    def test_a_network_failure_says_what_failed(self):
+        status, reply = self.post_raising(gemini_video.urllib.error.URLError("Name or service not known"))
+        self.assertEqual((status, reply), (0, {"error": {"message": "URLError: Name or service not known"}}))
 
 
 class LoadKeyTests(unittest.TestCase):

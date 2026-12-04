@@ -283,7 +283,9 @@ alike, since both run the same script. A record holds:
   whether the timestamps were moved to the video's time (not when the answer
   was cut off), for a question how many `[MM:SS]` times were moved; or the
   stills: the times asked and sent, the detail, the image format and size
-- the key's fingerprint and each attempt (HTTP status, time, error)
+- the key's fingerprint and each attempt (HTTP status, time, error, and for
+  an attempt that failed, OpenRouter's whole reply, whose `error.metadata` can
+  name the provider that refused and why)
 - Gemini's finish reason (OpenRouter's `native_finish_reason`), OpenRouter's
   `usage` exactly as returned, with the cost in dollars, the provider and
   service tier that served it, and the thought summary (`message.reasoning`)

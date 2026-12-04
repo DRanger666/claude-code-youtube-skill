@@ -328,7 +328,9 @@ waiting about 75 seconds in all between tries; since each refusal can take a
 minute, this can last several minutes. If it then reports "Gemini overloaded",
 try again a few minutes later. "OpenRouter balance too low" means the user must
 top up their OpenRouter balance (see Requirements); other errors repeat, so
-change the request.
+change the request. An error ending in "[OpenRouter's details: ...]" gives
+what OpenRouter said about the failure, such as which provider refused; pass
+it on to the user.
 
 Every request that reached Gemini has its record beside its answer
 (`NAME.record.json`), and every request, including one that never reached

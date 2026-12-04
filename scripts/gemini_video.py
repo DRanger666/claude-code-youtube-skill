@@ -82,6 +82,11 @@ RETRIES = 4
 FIRST_RETRY_SECONDS = 5
 MAX_RETRY_SECONDS = 60
 TRANSIENT_STATUSES = {0, 408, 429, 500, 502, 503, 504}
+# A reply that is not JSON is kept up to this many characters.
+RAW_REPLY_CHARACTERS = 20000
+# OpenRouter's error details go into the error message up to this many
+# characters; the record keeps them whole.
+DETAILS_IN_MESSAGE = 600
 
 TRANSCRIPT_PROMPT = (
     "TRANSCRIPT-ONLY MODE. Transcribe every audible human vocal passage containing "
@@ -323,20 +328,41 @@ def post(key, body):
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             return response.status, json.load(response)
     except urllib.error.HTTPError as error:
+        text = error.read().decode("utf-8", errors="replace")
         try:
-            return error.code, json.load(error)
+            return error.code, json.loads(text)
         except json.JSONDecodeError:
-            return error.code, {}
+            # Not JSON, such as a proxy's HTML page: keep it as it came.
+            return error.code, {"raw": text[:RAW_REPLY_CHARACTERS]}
     except (urllib.error.URLError, TimeoutError) as error:
-        return 0, {"error": {"message": type(error).__name__}}
+        reason = getattr(error, "reason", None) or error
+        return 0, {"error": {"message": f"{type(error).__name__}: {reason}"}}
 
 
 def log_to_stderr(line):
     print(line, file=sys.stderr, flush=True)
 
 
-def failure(status, message):
+def details(reply):
+    """OpenRouter's details about an error, as one short text, or "". Its
+    error.metadata can name the provider that refused (provider_name) and,
+    for a moderation flag, the reasons and the flagged input; without them
+    the cause of a refusal cannot be told."""
+    error = reply.get("error") if isinstance(reply.get("error"), dict) else {}
+    found = {name: error[name] for name in ("code", "metadata") if name in error}
+    if "raw" in reply:
+        found["raw"] = reply["raw"]
+    if not found:
+        return ""
+    text = json.dumps(found, ensure_ascii=False)
+    if len(text) > DETAILS_IN_MESSAGE:
+        text = text[:DETAILS_IN_MESSAGE] + "… (whole in the record)"
+    return f" [OpenRouter's details: {text}]"
+
+
+def failure(status, message, reply):
     """The error for a request that will not succeed if sent again unchanged."""
+    message += details(reply)
     if status == 401:
         return GeminiError(f"OpenRouter rejected the key (401): {message}; check {KEY_NAME} in {key_file()}")
     if status == 402:
@@ -359,16 +385,20 @@ def call_gemini(key, body, attempts, send=None, sleep=time.sleep, now=time.time,
         attempts.append({"status": status, "seconds": round(now() - started, 1)})
         if message:
             attempts[-1]["error"] = message
+        if status != 200:
+            # The whole reply, since its details are often all there is to
+            # tell why a request failed.
+            attempts[-1]["reply"] = payload
         log(attempt_line(len(attempts), attempts[-1]))
         if status == 200:
             return payload
         if status not in TRANSIENT_STATUSES:
-            raise failure(status, message)
+            raise failure(status, message, payload)
         if retry < RETRIES:
             sleep(min(FIRST_RETRY_SECONDS * 2**retry, MAX_RETRY_SECONDS) + random.uniform(0, 1))
     raise GeminiError(
         f"Gemini overloaded or unreachable ({status}) after {RETRIES + 1} attempts: "
-        f"{message}; try again in a few minutes"
+        f"{message}{details(payload)}; try again in a few minutes"
     )
 
 
