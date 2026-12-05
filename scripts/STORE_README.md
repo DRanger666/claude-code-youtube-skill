@@ -51,10 +51,12 @@ the exact model). Both `transcript_` and `speech_` are transcripts; the kind,
 not the word, says whose. A service added later gets a kind of its own, added
 to this list.
 
-Until 2026-12-05 `material/` was named `gemini/`. The skill moves an old
-folder's files into `material/` on its next use of the store, so request logs
-and records written before then name paths under `gemini/`; the files are the
-same, in `material/`.
+Until 2026-12-05 `material/` was named `gemini/`. On its next use of the
+store the skill moves an old folder's files into `material/` and rewrites the
+paths that named them, in their records and in the two request logs, from
+`gemini/` to `material/`; nothing else in those lines changes. So the logs
+were edited once, after the fact, for this. A log line can still name an
+answer that was deleted later; deleting an answer does not edit the logs.
 
 A request that failed after reaching Gemini leaves only `NAME.record.json`.
 Answers imported from earlier versions say so in their records.

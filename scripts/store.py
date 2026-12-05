@@ -112,29 +112,76 @@ def material_folder(video):
     return folder(video) / MATERIAL
 
 
+# Taken around every append to a request log and around the rewrite of the
+# logs when old folders move, so an append never lands in a file being replaced.
+LOG_LOCK = ".log.lock"
+
+
+@contextlib.contextmanager
+def log_lock(folder):
+    """An exclusive lock on folder/LOG_LOCK. Not held(), which prepares the
+    store and so would move old folders, which takes this lock."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / LOG_LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def move_old_material():
     """Move each video's files from the folder's old name, gemini/, into
-    material/, then remove gemini/ once empty. A folder with a request still
-    running is left for a later call; a file whose name is already taken in
-    material/ stays where it is."""
-    videos_path = root() / "video_data"
-    if not videos_path.is_dir():
+    material/, and remove gemini/ once empty. Then the paths that named the
+    moved files, in their records and in the request logs, are rewritten to
+    material/, so every path points where the file now is. A folder with a
+    request still running is left for a later call; a file whose name is
+    already taken in material/ stays in gemini/, and so does its path."""
+    old_folders = [old for old in root().glob(f"video_data/{PREFIX}*/{OLD_MATERIAL}")
+                   if old.is_dir() and not any(old.glob("*.running"))]
+    if not old_folders:
         return
-    for old in videos_path.glob(f"{PREFIX}*/{OLD_MATERIAL}"):
-        if not old.is_dir() or any(old.glob("*.running")):
-            continue
-        new = old.parent / MATERIAL
-        new.mkdir(exist_ok=True)
-        for entry in old.iterdir():
-            if not (new / entry.name).exists():
+    with log_lock(root()):
+        moved, left = [], set()
+        for old in old_folders:
+            new = old.parent / MATERIAL
+            new.mkdir(exist_ok=True)
+            for entry in sorted(old.iterdir()):
+                if (new / entry.name).exists():
+                    left.add(str(entry))
+                    continue
                 try:
                     entry.rename(new / entry.name)
                 except FileNotFoundError:  # moved by another process at the same moment
-                    pass
-        try:
-            old.rmdir()
-        except OSError:
-            pass
+                    continue
+                moved.append(new / entry.name)
+            try:
+                old.rmdir()
+            except OSError:
+                pass
+        if not moved:
+            return
+        # Every path under a moved-from folder, up to the end of its JSON
+        # string, now names material/; also an answer's NAME whose file was
+        # NAME.partial, or a failed request's, which has no file. Only a path
+        # to a file still in gemini/ stays.
+        folders = sorted({str(path.parent.parent / OLD_MATERIAL) for path in moved})
+        pattern = re.compile("(" + "|".join(re.escape(folder) for folder in folders) + ')/([^"]+)(?=")')
+
+        def new_path(match):
+            if match.group(0) in left:
+                return match.group(0)
+            return f"{match.group(1)[:-len(OLD_MATERIAL)]}{MATERIAL}/{match.group(2)}"
+
+        def rewrite(path):
+            text = path.read_text(encoding="utf-8")
+            changed = pattern.sub(new_path, text)
+            if changed != text:
+                write_atomic(path, changed)
+
+        for path in moved:
+            if path.name.endswith(RECORD):
+                rewrite(path)
+        for path in (requests_file(), speech_requests_file()):
+            if path.exists():
+                rewrite(path)
 
 
 def write_atomic(path, data):

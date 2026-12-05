@@ -151,6 +151,33 @@ class OldMaterialFolderTests(StoreTest):
         store.settings()
         self.assertTrue((store.material_folder("DStYkSO4Cc0") / "question_0-60s_A.md").exists())
 
+    def test_paths_to_moved_files_are_rewritten_in_their_records_and_the_request_logs(self):
+        old = self.old("DStYkSO4Cc0", ["speech_0-60s_A.md", "taken.md"])
+        new = store.material_folder("DStYkSO4Cc0")
+        new.mkdir()
+        (new / "taken.md").write_text("newer")
+        record = {"answer": f"{old}/speech_0-60s_A.md", "media": {"audio": f"{old.parent}/media/audio.webm"}}
+        (old / f"speech_0-60s_A.md{store.RECORD}").write_text(json.dumps(record))
+        speech = [{"id": "a", "answer": f"{old}/speech_0-60s_A.md"}, {"id": "b", "answer": f"{old}/taken.md"},
+                  {"id": "c", "note": "no answer"}]
+        store.speech_requests_file().write_text("".join(json.dumps(line) + "\n" for line in speech))
+        store.requests_file().write_text(json.dumps({"answer": f"{old}/speech_0-60s_A.md.partial"}) + "\n")
+        store.settings()
+        moved = json.loads((new / f"speech_0-60s_A.md{store.RECORD}").read_text())
+        self.assertEqual(moved, {"answer": f"{new}/speech_0-60s_A.md", "media": record["media"]})
+        lines = [json.loads(line) for line in store.speech_requests_file().read_text().splitlines()]
+        self.assertEqual(lines, [{"id": "a", "answer": f"{new}/speech_0-60s_A.md"},
+                                 {"id": "b", "answer": f"{old}/taken.md"}, {"id": "c", "note": "no answer"}])
+        # A cut-off answer's file is NAME.partial while its log names NAME: rewritten too.
+        self.assertEqual(json.loads(store.requests_file().read_text()), {"answer": f"{new}/speech_0-60s_A.md.partial"})
+
+    def test_a_store_without_old_folders_leaves_the_logs_untouched(self):
+        store.settings()
+        store.requests_file().write_text("{}\n")
+        os.utime(store.requests_file(), ns=(1, 1))
+        store.settings()
+        self.assertEqual(store.requests_file().stat().st_mtime_ns, 1)
+
     def test_files_join_an_existing_material_folder_and_a_taken_name_stays_put(self):
         old = self.old("DStYkSO4Cc0", ["a.md", "b.md"])
         new = store.material_folder("DStYkSO4Cc0")
