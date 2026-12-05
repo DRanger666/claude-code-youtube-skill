@@ -193,13 +193,27 @@ video. Read the header and pass on what it says:
   (in the debate's whole transcript the host was S0, then S3). Name speakers
   only from what is said (a host introducing a guest) or what the user tells
   you, and say so. Speaker changes can be missed: a short reply inside a long
-  turn may be given to the wrong speaker.
+  turn may be given to the wrong speaker. When two people talk at once, both
+  can go under one number: in a shouting talk show, one man's accusation and
+  the other man's denial came as one speaker's line, which reads as if the
+  accuser denied it himself. Before you say who said a line in crosstalk,
+  check that it fits that speaker's side.
 - The model does not mark doubt: every word reads as certain, clear or not.
   Judge the words yourself as for a Gemini transcript (words that cannot be
   what was said, names to look up; see "Thinking level for a transcript"
   below), and tell the user that the transcript is unverified. The same audio
   sent again came back with a few words different, some changing the meaning,
-  so a second request is no check on the first.
+  so a second request is no check on the first. It writes words even where
+  background speech makes them impossible to make out.
+- When it mishears, it mostly writes the sound it heard: often not a real word,
+  or a near miss of the right one (ক্যামেরাব্যান্ড for ক্যামেরাম্যান,
+  নাঈদ for নাহিদ, "dharm respect" for Hindi dharmnirpeksh). From the language
+  and the subject you can usually tell the intended word. Give it as your
+  inference, and keep the transcript's text as it is.
+- It writes some regional word forms in the standard language (পারব where the
+  speaker said the regional পারমু) and keeps others. It is right about what was
+  said, not always about how it was said: say so when the user wants the
+  speaker's own words or dialect.
 - It writes what was said, fillers included, and in mixed speech often writes
   each language in its own script (English words in Latin letters inside
   Bengali). The language it detected is in the header.
@@ -209,6 +223,12 @@ answer as `NAME.reply.json`, for finding the exact second a word was said.
 Each request's record is `NAME.record.json`, and every request is one line in
 the store's `speech-requests.jsonl`. Errors are handled as for Gemini (below):
 an error ending in "[OpenRouter's details: ...]" says what OpenRouter said.
+
+How good it is: on four hard Bengali and Hindi videos (street interviews, two
+shouting TV debates) it agreed with YouTube's automatic captions on 85-88% of
+the words, and on 61% in a shouting match, where it kept speech that YouTube's
+dropped. Where the two disagreed and the owner listened, neither was clearly
+better; they fail in different ways.
 
 Gemini's transcript (below) costs more and goes in clips, but marks doubt word
 by word. Use it instead when the user asks, or for a stretch where knowing

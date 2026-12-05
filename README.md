@@ -264,7 +264,21 @@ languages was found. What the route relies on was checked on 2026-12-05
 (`2026-12-05-mai-transcribe` in the experiments): 2 minutes of the Bengali
 debate in 5.4 s for $0.0034, and the whole 45.5-minute debate in one request,
 a 14.6 MB body, in 18.9 s for $0.076, with 5 speakers, no gap over 5 seconds,
-and times in order. Its accuracy has not been measured here.
+and times in order.
+
+How it compares with YouTube's automatic captions (`2026-12-05-mai-vs-youtube-asr`
+in the experiments): on four hard videos with only automatic captions, two
+Bengali and two Hindi (street interviews, two shouting TV debates; 28.5 minutes,
+$0.048), the two agreed on 85-88% of the words, and on 61% in a shouting match,
+where MAI wrote 57% more words. The owner listened to the disagreements that
+changed the meaning. Neither was clearly better, but they fail in different
+ways. In crosstalk MAI kept speech that YouTube dropped, and it was real, but it
+put two men's words under one speaker. When it mishears, it writes the sound
+(ক্যামেরাব্যান্ড, "dharm respect" for dharmnirpeksh), which Claude can often
+undo from context. It writes some regional verb forms in the standard language
+(পারব for the speaker's পারমু). SKILL.md tells Claude all of this. The conclusion:
+about as good as YouTube's own automatic captions, which makes it a usable
+transcript for a video that has none, at about a twelfth of Gemini's price.
 
 What it does not give: doubt. The reply has no confidence for words or
 segments, so nothing marks an unclear word, unlike Gemini's `{word?}`. The
