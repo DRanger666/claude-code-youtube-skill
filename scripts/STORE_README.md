@@ -23,7 +23,7 @@ YouTube_store/
       media/
         video.EXT            the video stream, 720p or the best below, no sound
         audio.EXT            the audio track
-      gemini/                the answers, from Gemini and the speech-to-text model
+      material/              what was made from the video: Gemini's answers and speech-to-text transcripts
         NAME                 an answer
         NAME.record.json     its record: what was asked, the settings, the cost
         NAME.reply.json      a speech-to-text answer's whole reply, every word's times
@@ -38,11 +38,23 @@ An answer's NAME says what it is, where it is in the video, and when it was
 asked (the request's ID, a UTC time and 4 random hex digits):
 
 ```text
-transcript_START-ENDs_ID.json     a transcript of START to END seconds
-question_START-ENDs_ID.md         an answer to a question about that clip
-stills_TIMESs_ID.md               an answer about the frames at those times
-speech_START-ENDs_ID.md           a speech-to-text transcript of START to END seconds
+transcript_START-ENDs_ID.json     Gemini: a transcript of START to END seconds
+question_START-ENDs_ID.md         Gemini: an answer to a question about that clip
+stills_TIMESs_ID.md               Gemini: an answer about the frames at those times
+speech_START-ENDs_ID.md           speech-to-text model: a transcript of START to END seconds
 ```
+
+The kind at the start of a NAME says which service made it, and this list is
+the convention: `transcript_`, `question_` and `stills_` are Gemini's, and
+`speech_` is the speech-to-text model's (MAI-Transcribe 2.5; the record names
+the exact model). Both `transcript_` and `speech_` are transcripts; the kind,
+not the word, says whose. A service added later gets a kind of its own, added
+to this list.
+
+Until 2026-12-05 `material/` was named `gemini/`. The skill moves an old
+folder's files into `material/` on its next use of the store, so request logs
+and records written before then name paths under `gemini/`; the files are the
+same, in `material/`.
 
 A request that failed after reaching Gemini leaves only `NAME.record.json`.
 Answers imported from earlier versions say so in their records.

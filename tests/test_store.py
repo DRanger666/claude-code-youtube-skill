@@ -37,7 +37,7 @@ class StoreTest(unittest.TestCase):
         return media
 
     def answer(self, video, name, outcome="ok", text="the answer\n", **record):
-        folder = store.gemini_folder(video)
+        folder = store.material_folder(video)
         folder.mkdir(parents=True, exist_ok=True)
         if outcome == "ok":
             (folder / name).write_text(text)
@@ -105,8 +105,9 @@ class LayoutFileTests(StoreTest):
     def test_the_layout_file_names_every_file_and_command_the_code_uses(self):
         text = store.LAYOUT.read_text(encoding="utf-8")
         names = ["settings.json", store.requests_file().name, "video_data/", f"{store.PREFIX}VIDEO_ID/", "info.json",
-                 "media/", "video.EXT", "audio.EXT", "gemini/", f"NAME{store.RECORD}", *(f"NAME{state}" for state in
+                 "media/", "video.EXT", "audio.EXT", f"{store.MATERIAL}/", f"NAME{store.RECORD}", *(f"NAME{state}" for state in
                  store.STATES), "transcript_START-ENDs_ID.json", "question_START-ENDs_ID.md", "stills_TIMESs_ID.md",
+                 "speech_START-ENDs_ID.md",
                  *(f"`{key}` ({value})" for key, value in store.DEFAULT_SETTINGS.items())]
         commands = ["store.py list", "store.py brief -- VIDEO_ID", "store.py show -- VIDEO_ID", "store.py read -- VIDEO_ID NAME",
                     "store.py delete -- VIDEO_ID", "store.py delete --video-only -- VIDEO_ID",
@@ -124,6 +125,43 @@ class LayoutFileTests(StoreTest):
         self.assertIn("--video-only", usage("delete"))
 
 
+class OldMaterialFolderTests(StoreTest):
+    """The answers folder was named gemini/ until 2026-12-05."""
+
+    def old(self, video, names):
+        folder = store.folder(video) / store.OLD_MATERIAL
+        folder.mkdir(parents=True)
+        for name in names:
+            (folder / name).write_text(name)
+        return folder
+
+    def test_an_old_folder_is_moved_on_the_next_use_of_the_store(self):
+        old = self.old("DStYkSO4Cc0", ["speech_0-60s_A.md", "speech_0-60s_A.md.record.json"])
+        store.settings()
+        self.assertFalse(old.exists())
+        new = store.material_folder("DStYkSO4Cc0")
+        self.assertEqual(sorted(path.name for path in new.iterdir()), ["speech_0-60s_A.md", "speech_0-60s_A.md.record.json"])
+        self.assertEqual((new / "speech_0-60s_A.md").read_text(), "speech_0-60s_A.md")
+
+    def test_an_old_folder_with_a_request_running_is_left_until_it_ends(self):
+        old = self.old("DStYkSO4Cc0", ["question_0-60s_A.md.running"])
+        store.settings()
+        self.assertTrue((old / "question_0-60s_A.md.running").exists())
+        (old / "question_0-60s_A.md.running").rename(old / "question_0-60s_A.md")
+        store.settings()
+        self.assertTrue((store.material_folder("DStYkSO4Cc0") / "question_0-60s_A.md").exists())
+
+    def test_files_join_an_existing_material_folder_and_a_taken_name_stays_put(self):
+        old = self.old("DStYkSO4Cc0", ["a.md", "b.md"])
+        new = store.material_folder("DStYkSO4Cc0")
+        new.mkdir()
+        (new / "b.md").write_text("newer")
+        store.settings()
+        self.assertEqual(sorted(path.name for path in new.iterdir()), ["a.md", "b.md"])
+        self.assertEqual((new / "b.md").read_text(), "newer")
+        self.assertEqual([path.name for path in old.iterdir()], ["b.md"])
+
+
 class SpaceTests(StoreTest):
     def limit(self, gigabytes):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -139,8 +177,8 @@ class SpaceTests(StoreTest):
         self.keep("bbbbbbbbbbb", title="Today's talk", last_used=int(now - 3600))
         self.keep("ccccccccccc", title="Busy talk", last_used=int(now - 20 * 86400))
         self.keep("DStYkSO4Cc0", {"audio.webm": 1_000_000}, title="The requested one")
-        store.gemini_folder("ccccccccccc").mkdir(parents=True)
-        store.write_json(store.gemini_folder("ccccccccccc") / "q.md.running", {"pid": os.getpid()})
+        store.material_folder("ccccccccccc").mkdir(parents=True)
+        store.write_json(store.material_folder("ccccccccccc") / "q.md.running", {"pid": os.getpid()})
         self.limit(0.01)
         with self.assertRaises(store.StoreError) as raised:
             store.check_space("DStYkSO4Cc0", 120e6, 1800)
@@ -223,7 +261,7 @@ class ListingTests(StoreTest):
                           "transcript_120-240s_b.json", "transcript_1110-1230s_a.json"])
 
     def test_a_running_request_shows_as_running_and_a_dead_ones_marker_does_not(self):
-        folder = store.gemini_folder("DStYkSO4Cc0")
+        folder = store.material_folder("DStYkSO4Cc0")
         folder.mkdir(parents=True)
         store.write_json(folder / "live.md.running", {"pid": os.getpid()})
         store.write_json(folder / "dead.md.running", {"pid": 2**22 + 12345})
@@ -280,7 +318,7 @@ class DeleteTests(StoreTest):
         self.answer("aaaaaaaaaaa", "a.json")
         self.assertEqual(store.delete_media("aaaaaaaaaaa"), "Deleted the media of aaaaaaaaaaa, 4 MB; its answers are kept")
         self.assertFalse(store.media_folder("aaaaaaaaaaa").exists())
-        self.assertTrue((store.gemini_folder("aaaaaaaaaaa") / "a.json").exists())
+        self.assertTrue((store.material_folder("aaaaaaaaaaa") / "a.json").exists())
 
     def test_the_video_stream_alone_can_be_deleted_keeping_the_audio(self):
         media = self.keep("aaaaaaaaaaa")
@@ -292,8 +330,8 @@ class DeleteTests(StoreTest):
 
     def test_media_are_not_deleted_while_a_request_on_the_video_runs(self):
         self.keep("aaaaaaaaaaa")
-        store.gemini_folder("aaaaaaaaaaa").mkdir(parents=True)
-        store.write_json(store.gemini_folder("aaaaaaaaaaa") / "q.md.running", {"pid": os.getpid()})
+        store.material_folder("aaaaaaaaaaa").mkdir(parents=True)
+        store.write_json(store.material_folder("aaaaaaaaaaa") / "q.md.running", {"pid": os.getpid()})
         with self.assertRaisesRegex(store.StoreError, "is running"):
             store.delete_media("aaaaaaaaaaa")
         self.assertTrue(store.media_folder("aaaaaaaaaaa").exists())
@@ -302,7 +340,7 @@ class DeleteTests(StoreTest):
         self.answer("aaaaaaaaaaa", "a.json")
         self.answer("aaaaaaaaaaa", "b.json")
         self.assertEqual(store.delete_answer("aaaaaaaaaaa", "a.json"), "Deleted the answer a.json of aaaaaaaaaaa")
-        self.assertEqual(sorted(path.name for path in store.gemini_folder("aaaaaaaaaaa").iterdir()),
+        self.assertEqual(sorted(path.name for path in store.material_folder("aaaaaaaaaaa").iterdir()),
                          ["b.json", "b.json.record.json"])
         with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named a.json$"):
             store.delete_answer("aaaaaaaaaaa", "a.json")

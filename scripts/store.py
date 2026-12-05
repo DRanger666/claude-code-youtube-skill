@@ -101,8 +101,40 @@ def media_folder(video):
     return folder(video) / "media"
 
 
-def gemini_folder(video):
-    return folder(video) / "gemini"
+# Everything made from a video: Gemini's answers and speech-to-text
+# transcripts; the kind at the start of each name says which service made it
+# (STORE_README.md). Named gemini/ until 2026-12-05.
+MATERIAL = "material"
+OLD_MATERIAL = "gemini"
+
+
+def material_folder(video):
+    return folder(video) / MATERIAL
+
+
+def move_old_material():
+    """Move each video's files from the folder's old name, gemini/, into
+    material/, then remove gemini/ once empty. A folder with a request still
+    running is left for a later call; a file whose name is already taken in
+    material/ stays where it is."""
+    videos_path = root() / "video_data"
+    if not videos_path.is_dir():
+        return
+    for old in videos_path.glob(f"{PREFIX}*/{OLD_MATERIAL}"):
+        if not old.is_dir() or any(old.glob("*.running")):
+            continue
+        new = old.parent / MATERIAL
+        new.mkdir(exist_ok=True)
+        for entry in old.iterdir():
+            if not (new / entry.name).exists():
+                try:
+                    entry.rename(new / entry.name)
+                except FileNotFoundError:  # moved by another process at the same moment
+                    pass
+        try:
+            old.rmdir()
+        except OSError:
+            pass
 
 
 def write_atomic(path, data):
@@ -150,6 +182,7 @@ def prepare():
         current = None
     if current != text:
         write_atomic(readme, text)
+    move_old_material()
 
 
 def settings():
@@ -232,7 +265,7 @@ def alive(pid):
 def running(video):
     """The requests in progress on a video: {answer name: marker}. A marker
     whose process has ended (killed before it could remove it) is left out."""
-    path = gemini_folder(video)
+    path = material_folder(video)
     found = {}
     for marker in sorted(path.glob("*.running")) if path.is_dir() else []:
         try:
@@ -325,7 +358,7 @@ def answers(video):
     """The video's answers, by kind and then by where they are in the video
     (so 120-240s comes before 1110-1230s): (name, record or None, state), where
     state is "ok", "partial", "failed", "running" or "no record"."""
-    path = gemini_folder(video)
+    path = material_folder(video)
     if not path.is_dir():
         return []
     names = set()
@@ -487,7 +520,7 @@ def answer_path(video, name):
     plus .record.json or .partial); nothing outside its gemini folder."""
     if not name or "/" in name or name.startswith("."):
         raise StoreError(f"Not an answer name: {name!r}")
-    path = gemini_folder(stored(video)) / name
+    path = material_folder(stored(video)) / name
     if not path.is_file():
         raise StoreError(f"{video} has no answer named {name}")
     return path
@@ -524,7 +557,7 @@ def delete_answer(video, name):
     base = name.removesuffix(RECORD).removesuffix(".partial")
     if base in running(video):
         raise StoreError(f"{base} is still running")
-    paths = [gemini_folder(video) / f"{base}{suffix}" for suffix in ("", RECORD, REPLY, ".partial")]
+    paths = [material_folder(video) / f"{base}{suffix}" for suffix in ("", RECORD, REPLY, ".partial")]
     if not any(path.is_file() for path in paths):
         answer_path(video, name)  # raises with the reason
     for path in paths:

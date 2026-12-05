@@ -240,7 +240,7 @@ class MainTests(unittest.TestCase):
         request = record.pop("id")
         self.assertRegex(request, r"^\d{8}T\d{6}Z-[0-9a-f]{4}$")
         self.assertIsInstance(record.pop("seconds"), float)
-        saved = self.directory / f"store/video_data/yt-DStYkSO4Cc0/gemini/transcript_0-60s_{request}.json"
+        saved = self.directory / f"store/video_data/yt-DStYkSO4Cc0/material/transcript_0-60s_{request}.json"
         self.assertEqual(saved.read_text(encoding="utf-8"), "hi\n")
         sidecar = json.loads(Path(f"{saved}.record.json").read_text(encoding="utf-8"))
         self.assertEqual(sidecar, {**record, "id": request, "seconds": sidecar["seconds"]})
@@ -344,7 +344,7 @@ class MainTests(unittest.TestCase):
         self.assertEqual(self.records.stat().st_mode & 0o777, 0o600)
 
     def answers(self):
-        folder = self.directory / "store/video_data/yt-DStYkSO4Cc0/gemini"
+        folder = self.directory / "store/video_data/yt-DStYkSO4Cc0/material"
         return sorted(path.name for path in folder.iterdir()) if folder.exists() else []
 
     def test_a_one_off_question_is_saved_too_and_needs_the_video(self):
@@ -388,7 +388,7 @@ class MainTests(unittest.TestCase):
     def running_elsewhere(self, finish):
         """An identical request running in another process: its marker, and a
         sleep() that lets it finish as finish says (an answer text, or None to fail)."""
-        folder = self.directory / "store/video_data/yt-DStYkSO4Cc0/gemini"
+        folder = self.directory / "store/video_data/yt-DStYkSO4Cc0/material"
         folder.mkdir(parents=True)
         name = "transcript_0-60s_other.json"
         arguments = ["gemini_video.py", "--video-url", "DStYkSO4Cc0", "--start", "0", "--end", "60", "--transcript"]

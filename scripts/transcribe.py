@@ -227,7 +227,7 @@ def request_key(video, start, end, model):
 
 def claim(args, record, name):
     """Mark the request as running, unless the same one already is."""
-    folder = store.gemini_folder(args.video)
+    folder = store.material_folder(args.video)
     key = request_key(args.video, record["start"], record["end"], record["model"])
     with store.requests_lock():
         same = [other for other, marker in store.running(args.video).items() if marker.get("key") == key]
@@ -262,7 +262,7 @@ def transcribe(args, record):
         record["usage"] = reply.get("usage", {})
         record["language"] = reply.get("language")
         record["speakers"] = len({segment.get("speaker") for segment in reply["segments"]} - {None})
-        folder = store.gemini_folder(args.video)
+        folder = store.material_folder(args.video)
         moved = shift_reply(reply, start)
         store.write_atomic(folder / f"{name}{store.REPLY}", json.dumps(moved, ensure_ascii=False) + "\n")
         text = readable(moved, args.video, start, end, record["model"])
@@ -314,7 +314,7 @@ def main():
     record["seconds"] = round(time.time() - started, 1)
     name = record.pop("name", None)
     if name is not None:
-        folder = store.gemini_folder(args.video)
+        folder = store.material_folder(args.video)
         if record["attempts"]:
             store.write_json(folder / f"{name}{store.RECORD}", record)
         (folder / f"{name}.running").unlink(missing_ok=True)

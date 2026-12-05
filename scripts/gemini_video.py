@@ -520,7 +520,7 @@ def claim(args, record):
     """Claim the answer's name in the store, with a .running marker, and return
     it; or, when an identical request is running in another process (and not
     --repeat), wait for it to end and return None after delivering its answer."""
-    folder = store.gemini_folder(args.video)
+    folder = store.material_folder(args.video)
     key = request_key(args)
     with store.requests_lock():
         same = [(name, marker) for name, marker in store.running(args.video).items() if marker.get("key") == key]
@@ -598,7 +598,7 @@ def ask(args, record, name):
         text, record["clip"]["times_moved"] = shift_clip_times(text, args.start)
     complete = record["finish_reason"] == "STOP"
     # An incomplete answer is kept, but never under a reusable name.
-    saved = store.gemini_folder(args.video) / (name if complete else f"{name}.partial")
+    saved = store.material_folder(args.video) / (name if complete else f"{name}.partial")
     store.write_atomic(saved, text + "\n")
     record["answer"] = str(saved)
     deliver(args, record, text, complete)
@@ -661,7 +661,7 @@ def main():
         record["error"] = str(error)
     record["seconds"] = round(time.time() - started, 1)
     if name is not None:
-        folder = store.gemini_folder(args.video)
+        folder = store.material_folder(args.video)
         # The record goes beside the answer only for a request that reached
         # Gemini; it is written before the marker goes, so a process waiting
         # for this request finds both.

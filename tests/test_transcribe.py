@@ -112,7 +112,7 @@ class StoreTests(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"YOUTUBE_STORE": str(Path(directory.name) / "store")}))
 
     def save(self, name):
-        folder = store.gemini_folder(VIDEO)
+        folder = store.material_folder(VIDEO)
         folder.mkdir(parents=True)
         (folder / name).write_text("# Transcript\n")
         (folder / f"{name}{store.REPLY}").write_text("{}\n")
@@ -153,7 +153,7 @@ class EndToEndTests(StoreTests):
                 mock.patch("builtins.print"):
             transcribe.main()
         cut.assert_called_once_with(Path("audio.webm"), 600, 720)
-        folder = store.gemini_folder(VIDEO)
+        folder = store.material_folder(VIDEO)
         names = sorted(path.name for path in folder.iterdir())
         self.assertEqual(len(names), 3)
         answer = next(name for name in names if name.endswith(".md"))
