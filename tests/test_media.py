@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import media
+import store
 
 
 def finished(returncode=0, stdout=b"", stderr=b""):
@@ -98,7 +99,7 @@ class FetchTests(StoreTest):
         self.assertIn("--load-info-json", self.download_command)
         self.assertEqual(self.download_command[self.download_command.index("-f") + 1], "bv[height<=720],ba")
         self.assertEqual(self.details_command[self.details_command.index("-f") + 1], "bv[height<=720],ba")
-        self.assertEqual(self.record, {"downloaded": True, "yt_dlp": "2026.10.26",
+        self.assertEqual(self.record, {"downloaded": True, "formats": "bv[height<=720],ba", "yt_dlp": "2026.10.26",
                                        "size": {"bytes": 40_000_000, "estimated": False},
                                        "files": {"video": str(video), "audio": str(audio)}})
         info = json.loads((folder.parent / "info.json").read_text())
@@ -119,6 +120,33 @@ class FetchTests(StoreTest):
         folder = self.keep(names=("audio.webm",))
         self.assertEqual(self.fetch(self.fake_run([]), need_video=False), (None, folder / "audio.webm"))
         self.assertEqual(self.record["files"], {"video": None, "audio": str(folder / "audio.webm")})
+
+    def test_a_transcript_downloads_the_audio_track_alone(self):
+        details = {**DETAILS, "requested_downloads": [{"format_id": "251", "filesize_approx": 10_000_000}]}
+        video, audio = self.fetch(self.fake_run([True], files=("none=251.webm",), details=details), need_video=False)
+        folder = self.media()
+        self.assertEqual((video, audio), (None, folder / "audio.webm"))
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["audio.webm"])
+        self.assertEqual(self.download_command[self.download_command.index("-f") + 1], "ba")
+        self.assertEqual(self.details_command[self.details_command.index("-f") + 1], "ba")
+        self.assertEqual(self.record["size"], {"bytes": 10_000_000, "estimated": False})
+        self.assertEqual(json.loads((folder.parent / "info.json").read_text())["title"], "A talk")
+
+    def test_an_audio_download_without_a_size_is_estimated_at_the_audio_rate(self):
+        details = {**DETAILS, "requested_downloads": [{"format_id": "251"}]}
+        self.fetch(self.fake_run([True], files=("none=251.webm",), details=details), need_video=False)
+        self.assertEqual(self.record["size"], {"bytes": 10 * store.AUDIO_MB_PER_MINUTE * 1e6, "estimated": True})
+
+    def test_an_audio_download_keeps_a_kept_video_stream(self):
+        folder = self.keep(names=("video.mp4",))
+        video, audio = self.fetch(self.fake_run([True], files=("none=251.webm",)), need_video=False)
+        self.assertEqual((video, audio), (folder / "video.mp4", folder / "audio.webm"))
+        self.assertEqual(video.read_bytes(), b"kept")
+
+    def test_an_audio_download_that_brings_a_video_file_fails_and_keeps_nothing(self):
+        with self.assertRaisesRegex(media.MediaError, r"expected one audio file, got"):
+            self.fetch(self.fake_run([True, True]), need_video=False)
+        self.assertFalse(self.media().exists())
 
     def test_a_question_on_a_video_kept_as_audio_only_downloads_both_again(self):
         self.keep(names=("audio.webm",))

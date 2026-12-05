@@ -40,6 +40,9 @@ DEFAULT_SETTINGS = {"max_media_gb": 5, "min_free_gb": 5}
 # 720p video and its audio (8.6 MB a minute on 2026-11-30; a lecture with
 # little motion came to 2.4), so that the estimate errs high.
 MB_PER_MINUTE = 9
+# The audio track alone: 0.73 to 0.94 MB a minute on the eight videos kept by
+# 2026-12-05 (lectures, debates, street interviews), rounded up.
+AUDIO_MB_PER_MINUTE = 1
 RECENT_SECONDS = 24 * 3600
 RECORD = ".record.json"
 # A speech-to-text answer's whole reply, with every word's times (transcribe.py).
@@ -256,9 +259,9 @@ def describe_media(files):
         f"{name.split('.')[0]} {megabytes(size)}" for name, size in sorted(files.items())) + ")"
 
 
-def length_estimate(seconds):
-    """The size of a video whose size YouTube does not give, in bytes."""
-    return seconds / 60 * MB_PER_MINUTE * 1e6
+def length_estimate(seconds, audio_only=False):
+    """The size of a download whose size YouTube does not give, in bytes."""
+    return seconds / 60 * (AUDIO_MB_PER_MINUTE if audio_only else MB_PER_MINUTE) * 1e6
 
 
 def check_space(video, size, seconds, estimated=False, allow_over_limit=False, now=time.time):

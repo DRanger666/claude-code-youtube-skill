@@ -44,6 +44,9 @@ AUDIO_BITRATE = "32k"
 # The best video stream at 720p or below, without sound, and the best audio
 # track, as two files from one run. %(vcodec)s is "none" for the audio track.
 FORMATS = "bv[height<=720],ba"
+# A transcript needs only the sound: the audio track alone is about a tenth of
+# the bytes (4-7 MB against 27-60 MB of video for 5-8 minute talk shows).
+AUDIO_FORMATS = "ba"
 NAME_TEMPLATE = "%(vcodec)s=%(format_id)s.%(ext)s"
 INSTALL = {
     "yt-dlp": "uv tool install 'yt-dlp[default]'",
@@ -90,10 +93,11 @@ def last_line(process):
 
 
 def fetch(video, media, need_video=True, allow_over_limit=False, run=run, log=lambda line: None):
-    """Return the video's kept (video, audio) files, downloading them first if
-    what the request needs is not kept: the audio for a transcript, both
-    otherwise (a video whose stream was deleted to save space keeps its
-    audio). The video file is None when only the audio is kept and needed.
+    """Return the video's kept (video, audio) files, downloading first what
+    the request needs and is not kept: for a transcript (need_video False) the
+    audio track alone, never the video stream; otherwise both (a video whose
+    stream was deleted to save space keeps its audio). The video file is None
+    when only the audio is kept and needed.
     Fills in media: whether it downloaded, and the yt-dlp version and any
     upgrade if it did. A failed download is tried once more after upgrading
     yt-dlp, since YouTube's changes break older versions. Raises
@@ -105,13 +109,17 @@ def fetch(video, media, need_video=True, allow_over_limit=False, run=run, log=la
         picture, audio = store.kept_media(video)
         media["downloaded"] = audio is None or (need_video and picture is None)
         if media["downloaded"]:
-            picture, audio = download(video, media, allow_over_limit, run)
+            picture, audio = download(video, media, allow_over_limit, run, need_video)
         store.mark_used(video)
     media["files"] = {"video": str(picture) if picture else None, "audio": str(audio)}
     return picture, audio
 
 
-def download(video, media, allow_over_limit, run):
+def download(video, media, allow_over_limit, run, need_video=True):
+    """Download both streams, or with need_video False the audio track alone,
+    which replaces any kept audio and leaves a kept video stream in place."""
+    formats = FORMATS if need_video else AUDIO_FORMATS
+    media["formats"] = formats
     yt_dlp = program("yt-dlp")
     version = lambda: run([yt_dlp, "--version"]).stdout.decode().strip()
     media["yt_dlp"] = version()
@@ -122,7 +130,7 @@ def download(video, media, allow_over_limit, run):
         # are there, so a download that stops halfway never looks like a kept one.
         work = Path(tempfile.mkdtemp(dir=store.root(), prefix=".download-"))
         try:
-            process = run([yt_dlp, *common, "-f", FORMATS, "--dump-single-json", watch_url(video)])
+            process = run([yt_dlp, *common, "-f", formats, "--dump-single-json", watch_url(video)])
             details = None
             if process.returncode == 0:
                 try:
@@ -133,17 +141,29 @@ def download(video, media, allow_over_limit, run):
                 error = last_line(process) if process.returncode else "yt-dlp gave no details of the video"
             else:
                 seconds = float(details.get("duration") or 0)
-                size, estimated = download_size(details, seconds)
+                size, estimated = download_size(details, seconds, 2 if need_video else 1)
                 media["size"] = {"bytes": int(size), "estimated": estimated}
                 store.check_space(video, size, seconds, estimated, allow_over_limit)
                 (work / "details.json").write_bytes(process.stdout)
                 files = work / "media"
                 files.mkdir()
                 process = run([yt_dlp, *common, "--load-info-json", str(work / "details.json"),
-                               "-f", FORMATS, "-o", f"{files}/{NAME_TEMPLATE}"])
+                               "-f", formats, "-o", f"{files}/{NAME_TEMPLATE}"])
                 audio = [path for path in files.iterdir() if path.name.startswith("none=")]
                 picture = [path for path in files.iterdir() if not path.name.startswith(("none=", "."))]
-                if process.returncode == 0 and len(audio) == len(picture) == 1:
+                if process.returncode == 0 and not need_video and len(audio) == 1 and not picture:
+                    # The audio file alone moves into place, whole; a kept
+                    # video stream stays.
+                    kept = store.media_folder(video)
+                    kept.mkdir(parents=True, exist_ok=True)
+                    for old in kept.glob("audio.*"):
+                        old.unlink()
+                    audio[0].rename(kept / f"audio{audio[0].suffix}")
+                    store.update_info(video, id=video, title=details.get("title"),
+                                      channel=details.get("channel") or details.get("uploader"),
+                                      duration=details.get("duration"))
+                    return store.kept_media(video)
+                if process.returncode == 0 and need_video and len(audio) == len(picture) == 1:
                     audio[0].rename(files / f"audio{audio[0].suffix}")
                     picture[0].rename(files / f"video{picture[0].suffix}")
                     # Media left from before (an audio track whose video stream
@@ -155,8 +175,9 @@ def download(video, media, allow_over_limit, run):
                                       channel=details.get("channel") or details.get("uploader"),
                                       duration=details.get("duration"))
                     return store.kept_media(video)
+                expected = "one video and one audio file" if need_video else "one audio file"
                 error = last_line(process) if process.returncode else (
-                    f"expected one video and one audio file, got {sorted(path.name for path in files.iterdir())}")
+                    f"expected {expected}, got {sorted(path.name for path in files.iterdir())}")
         finally:
             shutil.rmtree(work, ignore_errors=True)
         uv = shutil.which("uv")
@@ -171,14 +192,14 @@ def download(video, media, allow_over_limit, run):
     raise MediaError(f"yt-dlp {media['yt_dlp']} could not download the video: {error}")
 
 
-def download_size(details, seconds):
+def download_size(details, seconds, streams=2):
     """The bytes the chosen streams will take, as YouTube gives them, and
     whether that is instead an estimate from the length (when it gives none)."""
-    streams = details.get("requested_downloads") or []
-    sizes = [stream.get("filesize") or stream.get("filesize_approx") for stream in streams]
-    if len(sizes) == 2 and all(sizes):
+    chosen = details.get("requested_downloads") or []
+    sizes = [stream.get("filesize") or stream.get("filesize_approx") for stream in chosen]
+    if len(sizes) == streams and all(sizes):
         return sum(sizes), False
-    return store.length_estimate(seconds), True
+    return store.length_estimate(seconds, audio_only=streams == 1), True
 
 
 def duration(path, run=run):

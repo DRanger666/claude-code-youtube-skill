@@ -177,7 +177,11 @@ records.
 
 `scripts/media.py` downloads a video the first time a request needs it: its
 video stream at 720p (the best below if it has no 720p), without sound, and its
-audio track, kept in the store as `video.*` and `audio.*`. Every clip is cut
+audio track, kept in the store as `video.*` and `audio.*`. A transcript, from
+either route, downloads the audio track alone (`-f ba`): about 1 MB a minute,
+a tenth or less of the video stream, which a transcript never uses. Until
+2026-12-05 it downloaded both, so the speech-to-text route spent nine tenths of
+its download on video; Claude on claude.ai noticed it. Every clip is cut
 from them locally with ffmpeg. The download is two yt-dlp runs on one reading
 of YouTube's page: `--dump-single-json` reads the details, with the chosen
 streams and their sizes, and `--load-info-json` downloads from them, so the
