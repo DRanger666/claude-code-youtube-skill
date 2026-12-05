@@ -203,6 +203,22 @@ download holds a lock file in the store, and a request for a video that is being
 downloaded waits and then uses those files. Parallel downloads risk YouTube's
 bot checks, which would stop everything.
 
+A download has no time limit while it is working. yt-dlp prints its progress
+(`--progress-template`: the bytes downloaded so far, and a line when each of
+its post-download steps starts and finishes), and `media.watch` stops it only
+when that byte count has not changed for 2 minutes, or when one of yt-dlp's
+fix-ups runs past 10 minutes. A fix-up is ffmpeg repackaging a downloaded file
+whose container needs it (YouTube's `m4a_dash` audio, HLS pieces, segmented
+live recordings): the streams are copied unchanged into a new file on this
+disk, so nothing downloads and the byte count stands still; 1 GB took 5
+seconds here. A stopped download is reported like a failed one, saying which
+limit it hit. Until 2026-12-05 the download had a fixed 600 seconds, which
+stopped a healthy download of a 2 h 21 min livestream recording on claude.ai.
+The folder's size was not used as the signal: during the 1 GB fix-up it stood
+still for 3.2 seconds, then halved. Evidence: `2026-12-05-download-progress`
+in the experiments. The other programs (reading the details, ffprobe, ffmpeg
+cutting clips) keep a fixed 600 seconds.
+
 YouTube's changes break older versions of yt-dlp, so when a download fails the
 script runs `uv tool upgrade yt-dlp` once and tries again; the request's record
 notes the upgrade.

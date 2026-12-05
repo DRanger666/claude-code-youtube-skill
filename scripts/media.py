@@ -22,6 +22,14 @@ download path would need the same testing and upkeep as the first
 (experiments 2026-11-21-stills-fetch). One download per video also means one
 YouTube session per video, however many requests follow.
 
+A download has no time limit while it is working: yt-dlp prints its progress
+(watch()), and it is stopped only when its count of downloaded bytes has not
+changed for STALL_SECONDS, or when one of its ffmpeg fix-ups, which download
+nothing, runs past FIXUP_SECONDS. A fixed limit (600 s until 2026-12-05)
+stopped a healthy download of a 2 h 21 min livestream recording; the folder's
+size was not used as the signal because it stands still during a fix-up
+(experiments 2026-12-05-download-progress).
+
 Only one yt-dlp runs at a time, across every process that uses the store: a
 lock file in the store is held for the whole download. A request for a video
 that is being downloaded waits for that download and then uses its files.
@@ -33,11 +41,33 @@ import json
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import store
 
+# The limit on every program run here except the download itself: yt-dlp
+# reading a video's details, uv, ffprobe and ffmpeg cutting clips and stills.
 TIMEOUT_SECONDS = 600
+# A download is stopped when yt-dlp's count of downloaded bytes has not changed
+# for this long. yt-dlp itself gives up on a connection that sends nothing for
+# 20 s and tries again, continuing where it stopped (experiments
+# 2026-12-05-download-progress), so a download that recovers changes its count
+# well within this.
+STALL_SECONDS = 120
+# yt-dlp sometimes repackages a downloaded file with ffmpeg ("fix-up": m4a_dash
+# audio, HLS pieces, segmented live recordings), copying the streams unchanged
+# into a new file on this disk; nothing downloads meanwhile, so the byte count
+# stands still. 1 GB took 5 s on this machine; a fix-up past this has hung.
+FIXUP_SECONDS = 600
+# yt-dlp's progress, one line each, at most every 5 s while bytes arrive:
+# download lines on stdout, postprocess "started"/"finished" lines on stderr.
+PROGRESS = [
+    "--progress", "--newline", "--progress-delta", "5",
+    "--progress-template", "download:PROGRESS %(progress.{status,downloaded_bytes})j",
+    "--progress-template", "postprocess:POSTPROCESS %(progress.{status,postprocessor})j",
+]
 # Mono MP3 at 32 kbps transcribed as well as the full video in a test on
 # 2026-11-20; audio costs the same 30 tokens a second at any bitrate.
 AUDIO_BITRATE = "32k"
@@ -80,6 +110,78 @@ def run(command):
         raise MediaError(f"{Path(command[0]).name} took longer than {TIMEOUT_SECONDS} seconds") from None
 
 
+def watch(command, stall_seconds=STALL_SECONDS, fixup_seconds=FIXUP_SECONDS):
+    """Run a yt-dlp download (COMMAND, without the progress options) until it
+    ends or stops making progress. Its clock starts at launch and restarts
+    whenever the byte count in a progress line changes, up or down (a second
+    file starts again from zero); it is set aside from a fix-up's "started"
+    line to its "finished" line, which has a limit of its own. A stopped
+    download returns like a failed one, its last stderr line saying why."""
+    process = subprocess.Popen([command[0], *PROGRESS, *command[1:]], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE)
+    lock = threading.Lock()
+    state = {"count": None, "changed": time.monotonic(), "fixups": {}}
+    errors = []
+
+    def fields(line, marker):
+        try:
+            return json.loads(line[len(marker):])
+        except ValueError:
+            return {}
+
+    def read_progress():
+        for raw in process.stdout:
+            line = raw.decode("utf-8", "replace").strip()
+            if line.startswith("PROGRESS "):
+                count = fields(line, "PROGRESS ").get("downloaded_bytes")
+                with lock:
+                    if count is not None and count != state["count"]:
+                        state["count"], state["changed"] = count, time.monotonic()
+
+    def read_errors():
+        for raw in process.stderr:
+            line = raw.decode("utf-8", "replace").rstrip("\n")
+            if not line.startswith("POSTPROCESS "):
+                errors.append(line)
+                continue
+            step = fields(line, "POSTPROCESS ")
+            with lock:
+                if step.get("status") == "started":
+                    state["fixups"][step.get("postprocessor")] = time.monotonic()
+                elif step.get("status") == "finished":
+                    state["fixups"].pop(step.get("postprocessor"), None)
+                    state["changed"] = time.monotonic()
+
+    readers = [threading.Thread(target=read_progress, daemon=True), threading.Thread(target=read_errors, daemon=True)]
+    for reader in readers:
+        reader.start()
+    stopped = None
+    while process.poll() is None and stopped is None:
+        time.sleep(min(1, stall_seconds / 4))
+        with lock:
+            now = time.monotonic()
+            if state["fixups"]:
+                name, began = min(state["fixups"].items(), key=lambda item: item[1])
+                if now - began > fixup_seconds:
+                    stopped = (f"ERROR: yt-dlp's {name} step (ffmpeg repackaging the downloaded file) ran "
+                               f"longer than {fixup_seconds} seconds, so it was stopped")
+            elif now - state["changed"] > stall_seconds:
+                stopped = (f"ERROR: yt-dlp downloaded nothing for {stall_seconds} seconds"
+                           + ("" if state["count"] is not None else " (it reported no byte count at all)")
+                           + ", so it was stopped")
+    if stopped:
+        process.kill()
+    process.wait()
+    for reader in readers:
+        reader.join()
+    process.stdout.close()
+    process.stderr.close()
+    if stopped:
+        errors.append(stopped)
+    stderr = "".join(line + "\n" for line in errors).encode()
+    return subprocess.CompletedProcess(command, -9 if stopped else process.returncode, b"", stderr)
+
+
 def program(name):
     path = shutil.which(name)
     if path is None:
@@ -92,7 +194,7 @@ def last_line(process):
     return lines[-1] if lines else f"exit status {process.returncode}"
 
 
-def fetch(video, media, need_video=True, allow_over_limit=False, run=run, log=lambda line: None):
+def fetch(video, media, need_video=True, allow_over_limit=False, run=run, log=lambda line: None, watch=watch):
     """Return the video's kept (video, audio) files, downloading first what
     the request needs and is not kept: for a transcript (need_video False) the
     audio track alone, never the video stream; otherwise both (a video whose
@@ -109,15 +211,16 @@ def fetch(video, media, need_video=True, allow_over_limit=False, run=run, log=la
         picture, audio = store.kept_media(video)
         media["downloaded"] = audio is None or (need_video and picture is None)
         if media["downloaded"]:
-            picture, audio = download(video, media, allow_over_limit, run, need_video)
+            picture, audio = download(video, media, allow_over_limit, run, need_video, watch)
         store.mark_used(video)
     media["files"] = {"video": str(picture) if picture else None, "audio": str(audio)}
     return picture, audio
 
 
-def download(video, media, allow_over_limit, run, need_video=True):
+def download(video, media, allow_over_limit, run, need_video=True, watch=watch):
     """Download both streams, or with need_video False the audio track alone,
-    which replaces any kept audio and leaves a kept video stream in place."""
+    which replaces any kept audio and leaves a kept video stream in place.
+    RUN runs the short commands; WATCH runs the download itself."""
     formats = FORMATS if need_video else AUDIO_FORMATS
     media["formats"] = formats
     yt_dlp = program("yt-dlp")
@@ -147,8 +250,8 @@ def download(video, media, allow_over_limit, run, need_video=True):
                 (work / "details.json").write_bytes(process.stdout)
                 files = work / "media"
                 files.mkdir()
-                process = run([yt_dlp, *common, "--load-info-json", str(work / "details.json"),
-                               "-f", formats, "-o", f"{files}/{NAME_TEMPLATE}"])
+                process = watch([yt_dlp, *common, "--load-info-json", str(work / "details.json"),
+                                 "-f", formats, "-o", f"{files}/{NAME_TEMPLATE}"])
                 audio = [path for path in files.iterdir() if path.name.startswith("none=")]
                 picture = [path for path in files.iterdir() if not path.name.startswith(("none=", "."))]
                 if process.returncode == 0 and not need_video and len(audio) == 1 and not picture:

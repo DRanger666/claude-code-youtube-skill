@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from pathlib import Path
@@ -86,6 +87,7 @@ class FetchTests(StoreTest):
 
     def fetch(self, run, log=None, **options):
         self.record = {}
+        options.setdefault("watch", run)
         return media.fetch("DStYkSO4Cc0", self.record, run=run, log=log or (lambda line: None), **options)
 
     def test_details_are_read_first_then_both_files_downloaded_from_them_and_kept(self):
@@ -243,6 +245,116 @@ class FetchTests(StoreTest):
         with mock.patch.object(media.subprocess, "run", slow), \
                 self.assertRaisesRegex(media.MediaError, r"^yt-dlp took longer than 600 seconds$"):
             media.run(["/bin/yt-dlp", "--version"])
+
+
+    def test_the_download_itself_runs_watched_and_the_details_do_not(self):
+        fake = self.fake_run([True])
+        watched = []
+        self.fetch(fake, watch=lambda command: watched.append(command) or fake(command))
+        self.assertEqual(self.commands, ["--version", "details", "download"])
+        self.assertEqual(len(watched), 1)
+        self.assertIn("--load-info-json", watched[0])
+
+    def test_a_stopped_download_is_reported_with_the_reason(self):
+        stalled = finished(-9, stderr=b"ERROR: yt-dlp downloaded nothing for 120 seconds, so it was stopped\n")
+        fake = self.fake_run([])
+        with self.assertRaisesRegex(media.MediaError, r"could not download the video: ERROR: yt-dlp downloaded "
+                                                      r"nothing for 120 seconds, so it was stopped$"):
+            self.fetch(fake, watch=lambda command: stalled)
+
+
+FAKE_YT_DLP = """#!{python}
+import json, os, sys, time
+open(os.environ["FAKE_ARGS"], "w").write(json.dumps(sys.argv[1:]))
+for kind, value in json.loads(os.environ["FAKE_PLAN"]):
+    if kind == "sleep":
+        time.sleep(value)
+    elif kind == "exit":
+        sys.exit(value)
+    else:
+        print(value, file=sys.stdout if kind == "out" else sys.stderr, flush=True)
+"""
+
+
+def progress(count, status="downloading"):
+    return ["out", "PROGRESS " + json.dumps({"status": status, "downloaded_bytes": count})]
+
+
+def step(status, name):
+    return ["err", "POSTPROCESS " + json.dumps({"status": status, "postprocessor": name})]
+
+
+class WatchTests(unittest.TestCase):
+    """watch() on a fake yt-dlp that prints progress lines on a timetable, with the limits shortened to a
+    second or two."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        self.program = self.folder / "yt-dlp"
+        self.program.write_text(FAKE_YT_DLP.format(python=sys.executable))
+        self.program.chmod(0o755)
+
+    def watch(self, plan, stall=1.0, fixup=2.0):
+        args = self.folder / "args.json"
+        with mock.patch.dict(os.environ, {"FAKE_PLAN": json.dumps(plan), "FAKE_ARGS": str(args)}):
+            began = time.monotonic()
+            result = media.watch([str(self.program), "--load-info-json", "d.json"], stall, fixup)
+            self.seconds = time.monotonic() - began
+        self.args = json.loads(args.read_text())
+        return result
+
+    def test_progress_options_go_before_the_command_and_progress_lines_are_not_returned(self):
+        result = self.watch([progress(10), ["err", "WARNING: noise"], step("started", "MoveFiles"),
+                             step("finished", "MoveFiles"), ["exit", 0]])
+        self.assertEqual(self.args, [*media.PROGRESS, "--load-info-json", "d.json"])
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b"WARNING: noise\n"))
+
+    def test_a_download_that_keeps_counting_runs_past_the_stall_limit(self):
+        plan = [progress(n) for n in range(0, 9)]
+        plan = [item for line in plan for item in (line, ["sleep", 0.3])] + [["exit", 0]]
+        result = self.watch(plan)
+        self.assertEqual(result.returncode, 0)
+        self.assertGreater(self.seconds, 2.4)
+
+    def test_a_count_that_drops_for_the_next_file_is_progress(self):
+        plan = [progress(400), ["sleep", 0.7], progress(500, "finished"), ["sleep", 0.7], progress(0),
+                ["sleep", 0.7], progress(300), ["sleep", 0.7], ["exit", 0]]
+        self.assertEqual(self.watch(plan).returncode, 0)
+
+    def test_a_count_that_stops_changing_is_stopped_after_the_stall_limit(self):
+        plan = [progress(100), *[item for _ in range(20) for item in (["sleep", 0.25], progress(100))],
+                ["exit", 0]]
+        result = self.watch(plan)
+        self.assertEqual(result.returncode, -9)
+        self.assertEqual(result.stderr.decode().splitlines()[-1],
+                         "ERROR: yt-dlp downloaded nothing for 1.0 seconds, so it was stopped")
+        self.assertLess(self.seconds, 2.5)
+
+    def test_lines_without_a_byte_count_are_not_progress(self):
+        plan = [["out", 'PROGRESS {"status": "downloading", "downloaded_bytes": null}'], ["sleep", 5], ["exit", 0]]
+        result = self.watch(plan)
+        self.assertEqual(result.returncode, -9)
+        self.assertIn("(it reported no byte count at all)", result.stderr.decode())
+
+    def test_a_fix_up_longer_than_the_stall_limit_is_left_to_finish(self):
+        plan = [progress(100), step("started", "FixupM4a"), ["sleep", 1.6], step("finished", "FixupM4a"),
+                ["sleep", 0.5], ["exit", 0]]
+        self.assertEqual(self.watch(plan).returncode, 0)
+
+    def test_a_fix_up_past_its_own_limit_is_stopped(self):
+        plan = [progress(100), step("started", "FixupM3u8"), ["sleep", 6], ["exit", 0]]
+        result = self.watch(plan)
+        self.assertEqual(result.returncode, -9)
+        self.assertEqual(result.stderr.decode().splitlines()[-1],
+                         "ERROR: yt-dlp's FixupM3u8 step (ffmpeg repackaging the downloaded file) ran longer "
+                         "than 2.0 seconds, so it was stopped")
+        self.assertLess(self.seconds, 3.5)
+
+    def test_a_failed_download_returns_its_own_error(self):
+        result = self.watch([progress(10), ["err", "ERROR: HTTP Error 403"], ["exit", 1]])
+        self.assertEqual((result.returncode, result.stderr), (1, b"ERROR: HTTP Error 403\n"))
 
 
 class CutVideoTests(unittest.TestCase):
