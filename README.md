@@ -81,10 +81,7 @@ Gemini is reached through [OpenRouter](https://openrouter.ai), with one key in
 OPENROUTER_API_KEY=...
 ```
 
-An `OPENROUTER_API_KEY` in the environment takes its place. Earlier versions'
-`~/.claude/secrets/work-with-youtube.env` (Gemini keys) and
-`~/.claude/mcp-servers/youtube/state/gemini-cooldowns.json` are no longer read;
-delete them, or revoke the keys, when you no longer want them. Each request's
+An `OPENROUTER_API_KEY` in the environment takes its place. Each request's
 record keeps the key's fingerprint, the first 8 hex digits of its SHA-256,
 which tells keys apart without revealing them. To find which records used a key
 you hold, compute its fingerprint the same way without printing the key, for
@@ -92,11 +89,11 @@ example `read -rs key; printf %s "$key" | sha256sum | cut -c1-8`.
 
 ## One route: OpenRouter, pinned to Google AI Studio
 
-Earlier versions called Google's Gemini API directly with up to two keys,
-resting a rate-limited key and moving to the other, to stretch free quotas.
-That is gone: every request goes to OpenRouter's Chat Completions with one key,
-and every request is paid. Two routes in parallel would mean two request and
-answer formats and a hand-over between them that needs its own tests.
+Every request goes to OpenRouter's Chat Completions with one key, and every
+request is paid. Google's Gemini API called directly, with free keys rested
+in turn when rate-limited, was left out: two routes in parallel would mean two
+request and answer formats and a hand-over between them that needs its own
+tests.
 
 Requests are pinned to Google AI Studio's standard endpoint, with no fallback
 (`provider: {only: ["google-ai-studio"], allow_fallbacks: false,
@@ -121,18 +118,15 @@ skill's copy changes, so the folder itself says how to read it.
 Kept are the media, every answer (Gemini's, the speech-to-text model's, and
 each video's captions from YouTube) and the YouTube session (below); video
 details are asked again each time, and clips and stills are cut again in a
-second. Captions are kept since 2026-12-07, so that a video's captions are read
-from YouTube once and every result of a request lives in one place, under one
-policy; before that they were read again each time. Every
-answer is kept, one-off questions too, since each one was paid for. The store keeps one copy of
-each answer; `store.py copy` gives the user a copy of one, after it has been
-read. Until 2026-12-07 the request scripts' `--output` (and the connector's
-`save_as`) wrote a second copy when the request was sent, which nothing in the
-store knew about and which deleting the answer left behind. The user's own
-files, copies included, live in the store's `files/`, which Claude Code and the
-web connector share; until 2026-12-07 they were in a second folder,
-`~/YouTube_from_Claude`, which the skill moves into `files/` (one application,
-one folder). The connector's file tools reach `files/` and nothing else in the
+second. Captions are kept too, so that a video's captions are read from
+YouTube once and every result of a request lives in one place, under one
+policy. Every answer is kept, one-off questions too, since each one was paid
+for. The store keeps one copy of each answer; `store.py copy` gives the user a
+copy of one when they ask, after it has been read. No request writes a copy
+of its own: a copy made when the request is sent would be one the store knows
+nothing about, and deleting the answer would leave it behind. The user's own
+files, copies included, live in the store's `files/`, which Claude Code and
+the web connector share: one application, one folder. The connector's file tools reach `files/` and nothing else in the
 store, which also holds the YouTube session and every record. A request
 identical to one in progress waits for it and uses its answer (`--repeat` sends
 it anyway). The video ID is checked to be exactly 11 characters of
@@ -160,12 +154,12 @@ never left with less than `min_free_gb` free.
 Before youtubei.js can ask YouTube about a video it starts a session: YouTube
 gives it an anonymous visitor ID with some settings, and it fetches YouTube's
 player script. Every request then carries that visitor ID, as a browser's
-requests carry its cookie. Until 2026-12-03 every process started its own, so
-to YouTube this computer was a stream of first-time visitors, each asking for
-a video at once: Claude Code starts a process per command, and the connector
-one per restart. Both refusals seen that day ("Sign in to confirm you're not a
-bot", once in a claude.ai chat, which made Claude pay Gemini for a transcript
-the captions already gave) came on a fresh session.
+requests carry its cookie. A process that starts its own session is, to
+YouTube, a first-time visitor asking for a video at once, and Claude Code
+starts a process per command, the connector one per restart: a stream of
+first-time visitors. Both refusals seen on 2026-12-03 ("Sign in to confirm
+you're not a bot", once in a claude.ai chat, which made Claude pay Gemini for
+a transcript the captions already gave) came on a fresh session.
 
 So `scripts/youtube_video.mjs` keeps the session in the store's
 `youtube-session/` (mode `0700`, files `0600`), and Claude Code and the
@@ -192,9 +186,7 @@ records.
 video stream at 720p (the best below if it has no 720p), without sound, and its
 audio track, kept in the store as `video.*` and `audio.*`. A transcript, from
 either route, downloads the audio track alone (`-f ba`): about 1 MB a minute,
-a tenth or less of the video stream, which a transcript never uses. Until
-2026-12-05 it downloaded both, so the speech-to-text route spent nine tenths of
-its download on video; Claude on claude.ai noticed it. Every clip is cut
+a tenth or less of the video stream, which a transcript never uses. Every clip is cut
 from them locally with ffmpeg. The download is two yt-dlp runs on one reading
 of YouTube's page: `--dump-single-json` reads the details, with the chosen
 streams and their sizes, and `--load-info-json` downloads from them, so the
@@ -225,9 +217,9 @@ whose container needs it (YouTube's `m4a_dash` audio, HLS pieces, segmented
 live recordings): the streams are copied unchanged into a new file on this
 disk, so nothing downloads and the byte count stands still; 1 GB took 5
 seconds here. A stopped download is reported like a failed one, saying which
-limit it hit. Until 2026-12-05 the download had a fixed 600 seconds, which
-stopped a healthy download of a 2 h 21 min livestream recording on claude.ai.
-The folder's size was not used as the signal: during the 1 GB fix-up it stood
+limit it hit. A fixed time limit was not used, because it cannot tell a slow
+download from a stuck one: 600 seconds stopped a healthy download of a 2 h 21
+min livestream recording on claude.ai. The folder's size was not used as the signal: during the 1 GB fix-up it stood
 still for 3.2 seconds, then halved. Evidence: `2026-12-05-download-progress`
 in the experiments. The other programs (reading the details, ffprobe, ffmpeg
 cutting clips) keep a fixed 600 seconds.
@@ -235,9 +227,6 @@ cutting clips) keep a fixed 600 seconds.
 YouTube's changes break older versions of yt-dlp, so when a download fails the
 script runs `uv tool upgrade yt-dlp` once and tries again; the request's record
 notes the upgrade.
-
-Media kept by earlier versions in `~/.cache/work-with-youtube/` are no longer
-used; they can be moved into the store or deleted.
 
 ## Transcripts
 

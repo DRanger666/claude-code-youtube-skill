@@ -54,15 +54,11 @@ the exact model), and `captions_` is YouTube's. Both `transcript_` and `speech_`
 not the word, says whose. A service added later gets a kind of its own, added
 to this list.
 
-Until 2026-12-05 `material/` was named `gemini/`. On its next use of the
-store the skill moves an old folder's files into `material/` and rewrites the
-paths that named them, in their records and in the two request logs, from
-`gemini/` to `material/`; nothing else in those lines changes. So the logs
-were edited once, after the fact, for this. A log line can still name an
-answer that was deleted later; deleting an answer does not edit the logs.
+A log line can still name an answer that was deleted later; deleting an
+answer does not edit the logs.
 
 A request that failed after reaching Gemini leaves only `NAME.record.json`.
-Answers imported from earlier versions say so in their records.
+Answers imported from files made before the store existed say so in their records.
 
 Getting a video's captions takes two requests to YouTube: `video`, whose
 reply gives the video's details and the list of its caption tracks, and
@@ -83,8 +79,7 @@ the track and the time it was read in `NAME.record.json`; `ID` is the
 request's, as in `youtube-requests.jsonl`. Later reads of any part come from
 here and ask YouTube nothing. A video without captions keeps nothing, since
 YouTube may add them later. To read a video's captions from YouTube again,
-delete the kept ones with `delete-answer`. (Kept since 2026-12-07; before
-that captions were read from YouTube every time.)
+delete the kept ones with `delete-answer`.
 
 `files/` is your folder: notes and summaries Claude writes when you ask,
 copies of answers you asked for (`store.py copy`), and anything you put there
@@ -92,12 +87,7 @@ for Claude to read. The skill and the web connector write there only when
 asked and never delete anything there; the web connector's file tools
 (`save_file`, `read_file`, `list_files`, `copy_answer`) reach this folder and
 nothing else in the store. It does not count toward `max_media_gb`. Deleting
-the whole store deletes it too. Until 2026-12-07 it was a folder of its own,
-`~/YouTube_from_Claude`: the skill moves what is there into `files/` (an entry
-whose name is taken stays), removes the old folder once empty, and rewrites
-the paths that named the moved files, in the answers' records and in the two
-request logs, the way it did for `material/` (above); nothing else in those
-lines changes.
+the whole store deletes it too.
 
 `youtube-session/` holds the anonymous visitor ID YouTube gave the skill, with
 its settings, and YouTube's player script. Claude Code and the connector use
