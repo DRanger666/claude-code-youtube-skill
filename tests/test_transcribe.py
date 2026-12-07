@@ -141,8 +141,7 @@ class EndToEndTests(StoreTests):
     def test_a_request_saves_the_answer_reply_and_records_in_video_time(self):
         good = reply([{"start": 0.5, "end": 2.0, "text": "জি।", "speaker": 0}],
                       [{"word": "জি।", "start": 0.5, "end": 2.0, "speaker": 0}])
-        argv = ["transcribe.py", "--video-url", VIDEO, "--start", "600", "--end", "720", "--output",
-                str(Path(os.environ["YOUTUBE_STORE"]) / "out.md")]
+        argv = ["transcribe.py", "--video-url", VIDEO, "--start", "600", "--end", "720"]
         with mock.patch.object(sys, "argv", argv), \
                 mock.patch.object(transcribe.gemini_video, "load_key", return_value="key"), \
                 mock.patch.object(transcribe.media, "fetch", return_value=(None, Path("audio.webm"))), \

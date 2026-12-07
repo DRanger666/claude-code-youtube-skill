@@ -26,7 +26,7 @@ to the video's, is kept beside it as NAME.reply.json, and the request's record
 as NAME.record.json. Every request is also one JSON line in the store's
 speech-requests.jsonl. stderr names the answer before anything is sent, gets
 a line per attempt, and a summary with the cost at the end. The answer is
-also printed, or copied to --output.
+also printed; to give the user a copy, store.py copy copies it out of the store.
 """
 
 import argparse
@@ -203,7 +203,6 @@ def parse_arguments():
     parser.add_argument("--video-url", required=True)
     parser.add_argument("--start", type=int, help="seconds; default 0")
     parser.add_argument("--end", type=int, help="seconds; default the end of the video")
-    parser.add_argument("--output", type=Path, help="copy the transcript here instead of printing it")
     parser.add_argument("--note", help="why this request, kept in its record")
     parser.add_argument("--caller", default="claude-code", help="who asked, kept in the record")
     parser.add_argument("--allow-over-media-limit", action="store_true",

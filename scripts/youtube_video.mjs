@@ -2,12 +2,13 @@
 // language spoken in it. The skill and the web connector both ask YouTube
 // through this script only, so that they give the same answers.
 //   node youtube_video.mjs details VIDEO
-//   node youtube_video.mjs captions VIDEO [--start S] [--end S] [--output FILE]
+//   node youtube_video.mjs captions VIDEO [--start S] [--end S]
 // Every request it makes to YouTube is recorded in the store (see record),
-// and its YouTube session is kept there (see session).
+// and its YouTube session is kept there (see session). A video's captions are
+// kept in the store too, as an answer like any other (see keepCaptions).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -67,9 +68,9 @@ export function spokenLanguageTrack(tracks, audioFormats) {
 
 const eventText = (event) => (event.segs ?? []).map((seg) => seg.utf8 ?? '').join('').replace(/\s+/g, ' ').trim();
 
-export function formatTranscript(title, id, trackName, events) {
+export function formatTranscript(title, id, trackName, events, notes = []) {
   const url = watchUrl(id);
-  const lines = [`# ${title}`, '', `- Video: ${url}`, `- Captions: ${trackName}, unedited`, ''];
+  const lines = [`# ${title}`, '', `- Video: ${url}`, `- Captions: ${trackName}, unedited`, ...notes.map((note) => `- ${note}`), ''];
   let start = null;
   let words = [];
   const flush = () => {
@@ -465,6 +466,11 @@ export function trackFor(info) {
 // track's presence says the captions exist, so the reply, not the video, is
 // at fault.
 export async function captionEvents(track, request = newRequest('captions', null)) {
+  return (await captionReply(track, request)).events;
+}
+
+// The track's caption reply as YouTube sent it, and its events.
+async function captionReply(track, request) {
   const url = new URL(track.base_url);
   url.searchParams.set('fmt', 'json3');
   const facts = { track: { language: track.language_code, kind: track.kind ?? 'uploaded' } };
@@ -492,7 +498,7 @@ export async function captionEvents(track, request = newRequest('captions', null
     throw error;
   }
   record(request, 'captions', started, { outcome: 'ok', ...facts, lines: events.filter(eventText).length });
-  return events;
+  return { events, body };
 }
 
 export function withText(track, body) {
@@ -548,28 +554,124 @@ export async function videoDetails(video, { caller } = {}) {
   ].join('\n');
 }
 
+// A video's captions are kept in the store, in its material folder beside
+// Gemini's answers and the speech-to-text transcripts, as an answer like any
+// other, so they are read from YouTube once (owner's decision, 2026-12-07: one
+// policy for everything a request gives). The first request for any part of a
+// video's captions keeps the whole track:
+//   captions_0-ENDs_ID.md            the whole track as timestamped paragraphs
+//   captions_0-ENDs_ID.md.reply.json YouTube's reply, the caption events
+//   captions_0-ENDs_ID.md.record.json the track, when it was read, by whom
+// ID is the request's, as in youtube-requests.jsonl. Later requests read the
+// kept reply and ask YouTube nothing. "No captions" is never kept, since
+// YouTube can add them later; to read a video's captions from YouTube again,
+// delete the kept ones (store.py delete-answer). store.py lists, reads, copies
+// and deletes them, and STORE_README.md describes them.
+const CAPTIONS = /^captions_\d+-\d+s_(\d{8}T\d{6}Z-[0-9a-f]{4})\.md$/;
+const RECORD = '.record.json';
+const REPLY = '.reply.json';
+const materialFolder = (id) => join(storeRoot(), 'video_data', `yt-${id}`, 'material');
+
+// A file written whole or not at all: to a temporary name, then renamed.
+function writeWhole(path, text) {
+  const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(2).toString('hex')}`);
+  writeFileSync(temporary, text, { mode: 0o600 });
+  renameSync(temporary, path);
+}
+
+// The newest kept captions of a video: { name, record, body }, or null.
+function keptCaptions(id) {
+  let names;
+  try {
+    names = readdirSync(materialFolder(id)).filter((name) => CAPTIONS.test(name));
+  } catch {
+    return null;
+  }
+  const name = names.sort((a, b) => a.match(CAPTIONS)[1].localeCompare(b.match(CAPTIONS)[1])).at(-1);
+  if (!name) return null;
+  const path = join(materialFolder(id), name);
+  try {
+    return { name, record: JSON.parse(readFileSync(`${path}${RECORD}`, 'utf8')), body: readFileSync(`${path}${REPLY}`, 'utf8') };
+  } catch (error) {
+    throw new Error(`The kept captions ${name} of ${id} cannot be read (${error.message}); delete them `
+      + '(store.py delete-answer, or delete_answer) to read the captions from YouTube again');
+  }
+}
+
+// Keeps a video's whole caption track in the store. A failure to keep them is
+// reported and does not fail the request: the captions are still right.
+function keepCaptions(id, info, track, reply, request) {
+  const events = reply.events.filter(eventText);
+  const lastEvent = Math.max(...events.map((event) => Math.ceil(((event.tStartMs ?? 0) + (event.dDurationMs ?? 0)) / 1000)));
+  const length = Number.isFinite(info.basic_info.duration) && info.basic_info.duration > 0 ? info.basic_info.duration : lastEvent;
+  const name = `captions_0-${length}s_${request.id}.md`;
+  const folder = materialFolder(id);
+  const path = join(folder, name);
+  const trackName = track.name?.text ?? track.language_code;
+  const fetched = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  const record = {
+    id: request.id, video: watchUrl(id), mode: 'captions', start: 0, end: length, source: 'YouTube',
+    track: { language: track.language_code, kind: track.kind ?? 'uploaded', name: trackName },
+    title: info.basic_info.title, caller: request.caller, fetched, answer: path, outcome: 'ok',
+  };
+  try {
+    mkdirSync(folder, { recursive: true });
+    const infoFile = join(dirname(folder), 'info.json');
+    if (!existsSync(infoFile)) {
+      writeWhole(infoFile, `${JSON.stringify({ id, title: info.basic_info.title, channel: info.basic_info.author,
+        duration: info.basic_info.duration }, null, 2)}\n`);
+    }
+    // The text last: an answer counts as there once its text is.
+    writeWhole(`${path}${REPLY}`, reply.body);
+    writeWhole(`${path}${RECORD}`, `${JSON.stringify(record, null, 2)}\n`);
+    writeWhole(path, formatTranscript(info.basic_info.title, id, trackName, events, [`Read from YouTube at ${fetched}`]));
+    return name;
+  } catch (error) {
+    console.error(`The captions could not be kept in ${folder}: ${error.message}`);
+    return null;
+  }
+}
+
 // The captions in the spoken language as timestamped paragraphs, for
-// [start, end) in seconds or the whole video. caller is recorded with the
-// requests.
+// [start, end) in seconds or the whole video: from the store if it keeps
+// them, otherwise from YouTube, keeping them. caller is recorded with the
+// requests and the kept captions.
 export async function captions(video, start, end, { caller } = {}) {
   const id = requireVideoId(video);
   checkRange(start, end);
-  const request = newRequest('captions', id, caller);
-  const info = await videoInfo(id, request);
-  const track = trackFor(info);
-  const all = await captionEvents(track, request);
+  let all;
+  let title;
+  let trackName;
+  let note;
+  const kept = keptCaptions(id);
+  if (kept) {
+    ({ title } = kept.record);
+    trackName = kept.record.track?.name ?? kept.record.track?.language;
+    all = withText({ language_code: kept.record.track?.language }, kept.body);
+    note = `Kept in the store as ${kept.name}, read from YouTube at ${kept.record.fetched}`;
+  } else {
+    const request = newRequest('captions', id, caller);
+    const info = await videoInfo(id, request);
+    const track = trackFor(info);
+    const reply = await captionReply(track, request);
+    ({ title } = info.basic_info);
+    trackName = track.name?.text ?? track.language_code;
+    all = reply.events;
+    const name = keepCaptions(id, info, track, reply, request);
+    note = name ? `Read from YouTube now and kept in the store as ${name}` : 'Read from YouTube now; not kept';
+  }
   const events = eventsInRange(all, start, end).filter(eventText);
   if (events.length === 0) {
     const times = all.filter(eventText).map((event) => Math.floor((event.tStartMs ?? 0) / 1000));
     throw new Error(`No captions from ${start ?? 0} to ${end ?? 'the end'} seconds; `
       + `this video's captions run from ${Math.min(...times)} to ${Math.max(...times)} seconds`);
   }
-  return formatTranscript(info.basic_info.title, id, track.name?.text ?? track.language_code, events);
+  return formatTranscript(title, id, trackName, events, [note]);
 }
 
 const USAGE = `Usage:
   youtube_video.mjs details VIDEO
-  youtube_video.mjs captions VIDEO [--start SECONDS] [--end SECONDS] [--output FILE]
+  youtube_video.mjs captions VIDEO [--start SECONDS] [--end SECONDS]
 VIDEO is a YouTube link or an 11-character ID.`;
 
 class UsageError extends Error {}
@@ -586,7 +688,7 @@ async function main(argv) {
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { start: { type: 'string' }, end: { type: 'string' }, output: { type: 'string' } },
+      options: { start: { type: 'string' }, end: { type: 'string' } },
     });
   } catch (error) {
     throw new UsageError(error.message);
@@ -597,13 +699,7 @@ async function main(argv) {
     if (Object.keys(values).length > 0) throw new UsageError('details takes no options');
     console.log(await videoDetails(video));
   } else if (command === 'captions') {
-    const text = await captions(video, seconds(values.start), seconds(values.end));
-    if (values.output) {
-      writeFileSync(values.output, text);
-      console.log(`Saved the captions to ${values.output}`);
-    } else {
-      process.stdout.write(text);
-    }
+    process.stdout.write(await captions(video, seconds(values.start), seconds(values.end)));
   } else {
     throw new UsageError(`Unknown command: ${command}`);
   }

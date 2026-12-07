@@ -15,12 +15,12 @@ pinned to Google AI Studio's standard endpoint: never Vertex (whose transcript
 times drifted in tests), never another provider. When the model is overloaded
 or unreachable, it waits and retries.
 
-Every answer is saved in the store (store.py), in the video's gemini/ folder,
+Every answer is saved in the store (store.py), in the video's material/ folder,
 with its record beside it as NAME.record.json; a cut-off answer is saved as
 NAME.partial, and a failed request leaves only its record. stderr names the
 file ("answer: PATH") before anything is sent, also when the answer will come
-from an identical request. The answer is also printed, or
-copied to --output. While the request runs, NAME.running marks it; a request
+from an identical request. The answer is also printed; to give the user a
+copy, store.py copy copies it out of the store. While the request runs, NAME.running marks it; a request
 identical to one running in another process waits for that one and uses its
 answer, unless --repeat asks for a second, independent answer.
 
@@ -440,7 +440,6 @@ def parse_arguments():
     parser.add_argument("--stills", type=still_times,
                         help="with --prompt: send the frames at these times (comma-separated seconds) instead of a clip")
     parser.add_argument("--detail", choices=DETAILS, help="with --stills: how closely Gemini looks; default high")
-    parser.add_argument("--output", type=Path)
     parser.add_argument("--model", default=MODEL, help="an OpenRouter model ID")
     parser.add_argument("--thinking-level", choices=THINKING_LEVELS,
                         help=f"default {THINKING_LEVEL}, {STILLS_THINKING_LEVEL} for stills; "
@@ -550,15 +549,8 @@ def claim(args, record):
 
 
 def deliver(args, record, text, complete):
-    """Print the answer, or copy it to --output (as OUTPUT.partial if cut off)."""
-    if args.output is None:
-        print(text)
-        return
-    output = args.output if complete else Path(f"{args.output}.partial")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(text + "\n", encoding="utf-8")
-    record["output"] = str(output.resolve())
-    print(output)
+    """Print the answer; the store keeps it (a cut-off one as NAME.partial)."""
+    print(text)
 
 
 def ask(args, record, name):

@@ -1,8 +1,8 @@
 # YouTube store
 
 The work-with-youtube skill keeps here what took money or time to get: each
-YouTube video's downloaded media, every answer Gemini gave about it, and
-every transcript a speech-to-text model made of it. It also records every
+YouTube video's downloaded media, every answer Gemini gave about it, every
+transcript a speech-to-text model made of it, and its captions from YouTube. It also records every
 request it makes to Gemini, to the speech-to-text model and to YouTube, and
 keeps its YouTube session. The
 skill writes this file and rewrites it when its own copy changes, so edits made
@@ -23,10 +23,10 @@ YouTube_store/
       media/
         video.EXT            the video stream, 720p or the best below, no sound
         audio.EXT            the audio track
-      material/              what was made from the video: Gemini's answers and speech-to-text transcripts
+      material/              what was had for the video: Gemini's answers, speech-to-text transcripts, YouTube's captions
         NAME                 an answer
         NAME.record.json     its record: what was asked, the settings, the cost
-        NAME.reply.json      a speech-to-text answer's whole reply, every word's times
+        NAME.reply.json      the whole reply: a speech-to-text answer's, every word's times, or YouTube's caption events
         NAME.partial         an answer that was cut off (no NAME then)
         NAME.running         a request still in progress
 ```
@@ -42,12 +42,13 @@ transcript_START-ENDs_ID.json     Gemini: a transcript of START to END seconds
 question_START-ENDs_ID.md         Gemini: an answer to a question about that clip
 stills_TIMESs_ID.md               Gemini: an answer about the frames at those times
 speech_START-ENDs_ID.md           speech-to-text model: a transcript of START to END seconds
+captions_0-ENDs_ID.md             YouTube: the video's captions in its spoken language, the whole track
 ```
 
 The kind at the start of a NAME says which service made it, and this list is
-the convention: `transcript_`, `question_` and `stills_` are Gemini's, and
+the convention: `transcript_`, `question_` and `stills_` are Gemini's,
 `speech_` is the speech-to-text model's (MAI-Transcribe 2.5; the record names
-the exact model). Both `transcript_` and `speech_` are transcripts; the kind,
+the exact model), and `captions_` is YouTube's. Both `transcript_` and `speech_` are transcripts; the kind,
 not the word, says whose. A service added later gets a kind of its own, added
 to this list.
 
@@ -73,6 +74,15 @@ The reply to a request that was not ok is kept whole in `youtube-replies/`,
 named by the `id`, the video and the request (`video-1`, `video-2` and so on
 for each try), and its line's `reply` names the file; a reply that was ok is
 not kept.
+
+A video's captions are kept as `captions_0-ENDs_ID.md`, the whole track
+whatever part was asked for, with YouTube's reply as `NAME.reply.json` and
+the track and the time it was read in `NAME.record.json`; `ID` is the
+request's, as in `youtube-requests.jsonl`. Later reads of any part come from
+here and ask YouTube nothing. A video without captions keeps nothing, since
+YouTube may add them later. To read a video's captions from YouTube again,
+delete the kept ones with `delete-answer`. (Kept since 2026-12-07; before
+that captions were read from YouTube every time.)
 
 `youtube-session/` holds the anonymous visitor ID YouTube gave the skill, with
 its settings, and YouTube's player script. Claude Code and the connector use
@@ -100,10 +110,13 @@ python3 store.py list                             every video: title, answers, m
 python3 store.py brief -- VIDEO_ID                one line: a video's answers by kind and span, media
 python3 store.py show -- VIDEO_ID                 one video's media and answers
 python3 store.py read -- VIDEO_ID NAME            an answer, or its NAME.record.json
+python3 store.py copy -- VIDEO_ID NAME FILE       copy an answer to FILE, outside the store
 python3 store.py delete -- VIDEO_ID               delete the video's media; answers stay
 python3 store.py delete --video-only -- VIDEO_ID  delete only the video stream, keep the audio
 python3 store.py delete-answer -- VIDEO_ID NAME   delete one answer and its record
 ```
 
-An ID goes after `--`, since one can start with `-`. What the skill needs on
+An ID goes after `--`, since one can start with `-`. `copy` is the one way
+to give you a copy of an answer: the store keeps its own, and the copy is
+yours (`--overwrite` replaces an existing FILE). What the skill needs on
 this computer is listed under Requirements in its `SKILL.md`.

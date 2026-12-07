@@ -191,15 +191,13 @@ class MainTests(unittest.TestCase):
         self.directory = Path(directory.name)
         self.records = self.directory / "store/gemini-requests.jsonl"
 
-    def run_main(self, call_gemini, output=None, extra=(), mode=("--transcript",), start="0",
+    def run_main(self, call_gemini, extra=(), mode=("--transcript",), start="0",
                  cut_audio={"return_value": b"mp3 clip"}):
         """Run the script, with the key, the kept media and the cuts stood in
-        for; keep its stderr lines and its record. start=None leaves out
+        for; keep its stderr lines, what it printed and its record. start=None leaves out
         --start and --end, as for stills."""
         span = [] if start is None else ["--start", start, "--end", "60"]
         arguments = ["gemini_video.py", "--video-url", "https://youtu.be/DStYkSO4Cc0?t=30", *span, *mode, *extra]
-        if output:
-            arguments += ["--output", str(output)]
         logged = []
 
         def fetch(video, record, need_video, allow_over_limit, log):
@@ -218,11 +216,12 @@ class MainTests(unittest.TestCase):
                                   return_value=("image/png", [(2531, b"png 1"), (2532.5, b"png 2")])), \
                 mock.patch.object(gemini_video, "call_gemini", side_effect=call_gemini), \
                 mock.patch.object(gemini_video, "log_to_stderr", logged.append), \
-                mock.patch("builtins.print"):
+                mock.patch("builtins.print") as printed:
             try:
                 gemini_video.main()
             finally:
                 self.logged = logged
+                self.printed = "".join(f"{call.args[0]}\n" for call in printed.call_args_list)
                 self.record = json.loads(self.records.read_text(encoding="utf-8").splitlines()[-1])
 
     def answering(self, response):
@@ -233,9 +232,8 @@ class MainTests(unittest.TestCase):
         return call_gemini
 
     def test_complete_answer_is_saved_and_recorded(self):
-        output = self.directory / "video" / "transcript-0-60.json"
-        self.run_main(self.answering(answer()), output)
-        self.assertEqual(output.read_text(encoding="utf-8"), "hi\n")
+        self.run_main(self.answering(answer()))
+        self.assertEqual(self.printed, "hi\n")
         record = self.record
         request = record.pop("id")
         self.assertRegex(request, r"^\d{8}T\d{6}Z-[0-9a-f]{4}$")
@@ -262,18 +260,19 @@ class MainTests(unittest.TestCase):
             "provider": "Google AI Studio", "service_tier": "default",
             "model_version": "google/gemini-4-hydrogen", "response_id": "gen-abc",
             "thoughts": "Listening for speakers.",
-            "output": str(output), "outcome": "ok",
+            "outcome": "ok",
         })
         self.assertRegex(self.logged[-1], r"^request \S+ ok in \d+\.\ds; [^;]+; finish STOP; tokens: "
                          r"input 9000 \(video 7000\), thinking 2500, answer 5692, total 17192; cost \$0\.0749$")
 
     def test_incomplete_answer_is_saved_only_as_partial(self):
-        output = self.directory / "transcript-0-60.json"
         with self.assertRaisesRegex(SystemExit, r"MAX_TOKENS\); use a smaller clip or fewer stills, a lower thinking level or a higher output limit$"):
-            self.run_main(self.answering(answer(finish="MAX_TOKENS")), output)
-        self.assertFalse(output.exists())
-        self.assertTrue(Path(f"{output}.partial").exists())
-        self.assertEqual((self.record["outcome"], self.record["output"]), ("incomplete", f"{output}.partial"))
+            self.run_main(self.answering(answer(finish="MAX_TOKENS")))
+        saved = self.directory / f"store/video_data/yt-DStYkSO4Cc0/material/transcript_0-60s_{self.record['id']}.json"
+        self.assertFalse(saved.exists())
+        self.assertTrue(Path(f"{saved}.partial").exists())
+        self.assertEqual(self.record["outcome"], "incomplete")
+        self.assertEqual(self.printed, "hi\n")
 
     def test_a_failed_request_is_recorded_and_its_error_comes_last(self):
         def overloaded(key, body, attempts, **_):
@@ -408,10 +407,9 @@ class MainTests(unittest.TestCase):
 
     def test_an_identical_running_request_is_waited_for_and_its_answer_used(self):
         other, sleep = self.running_elsewhere("their answer")
-        output = self.directory / "copy.json"
         with mock.patch.object(gemini_video.time, "sleep", sleep):
-            self.run_main(self.answering(None), output)  # answering(None) would fail if called
-        self.assertEqual(output.read_text(encoding="utf-8"), "their answer\n")
+            self.run_main(self.answering(None))  # answering(None) would fail if called
+        self.assertEqual(self.printed, "their answer\n")
         self.assertEqual((self.record["outcome"], self.record["waited_for"], self.record["answer"]),
                          ("reused", other.name, str(other)))
         self.assertEqual(self.record["attempts"], [])
@@ -440,13 +438,12 @@ class MainTests(unittest.TestCase):
                           "language": "en", "text": "hello {world?}"}],
             "completed_through_timestamp": "00:30.000", "transcription_complete": True, "truncation_detected": False,
         }
-        output = self.directory / "transcript.json"
-        self.run_main(self.answering(answer(json.dumps(transcript))), output, start="30")
+        self.run_main(self.answering(answer(json.dumps(transcript))), start="30")
         part, prompt = self.sent["messages"][0]["content"]
         self.assertEqual(part, {"type": "input_audio", "input_audio": {"data": "bXAzIGNsaXA=", "format": "mp3"}})
         self.assertIn("TRANSCRIPT-ONLY", prompt["text"])
         self.assertEqual(self.sent["response_format"]["json_schema"]["strict"], True)
-        saved = json.loads(output.read_text(encoding="utf-8"))
+        saved = json.loads(self.printed)
         self.assertEqual((saved["clip_start_timestamp"], saved["clip_end_timestamp"]), ("00:30.000", "01:00.000"))
         self.assertEqual(saved["segments"][0]["start_timestamp"], "00:31.250")
         self.assertEqual(self.record["clip"]["timestamps_from"], "video")
@@ -461,10 +458,9 @@ class MainTests(unittest.TestCase):
         self.assertEqual(self.record["clip"], {"bytes": 8, "times_moved": 0})
 
     def test_a_question_answer_gets_video_times(self):
-        output = self.directory / "answer.md"
-        self.run_main(self.answering(answer("A slide at [00:12], the board at [01:05.5]; score 3:2.")), output,
+        self.run_main(self.answering(answer("A slide at [00:12], the board at [01:05.5]; score 3:2.")),
                       mode=("--prompt", "When?"), start="30")
-        self.assertEqual(output.read_text(encoding="utf-8"), "A slide at [00:42], the board at [01:35.5]; score 3:2.\n")
+        self.assertEqual(self.printed, "A slide at [00:42], the board at [01:35.5]; score 3:2.\n")
         self.assertEqual(self.record["clip"]["times_moved"], 2)
 
 

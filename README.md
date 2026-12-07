@@ -118,9 +118,17 @@ names, settings and commands are described in
 the store as `README.md` when it makes the store, and again whenever the
 skill's copy changes, so the folder itself says how to read it.
 
-Only the media, Gemini's answers and the YouTube session (below) are kept:
-captions and video details can be fetched again for free, and clips and stills are cut again in a second. Every
-answer is kept, one-off questions too, since each one was paid for. A request
+Kept are the media, every answer (Gemini's, the speech-to-text model's, and
+each video's captions from YouTube) and the YouTube session (below); video
+details are asked again each time, and clips and stills are cut again in a
+second. Captions are kept since 2026-12-07, so that a video's captions are read
+from YouTube once and every result of a request lives in one place, under one
+policy; before that they were read again each time. Every
+answer is kept, one-off questions too, since each one was paid for. The store keeps one copy of
+each answer; `store.py copy` gives the user a copy of one, after it has been
+read. Until 2026-12-07 the request scripts' `--output` (and the connector's
+`save_as`) wrote a second copy when the request was sent, which nothing in the
+store knew about and which deleting the answer left behind. A request
 identical to one in progress waits for it and uses its answer (`--repeat` sends
 it anyway). The video ID is checked to be exactly 11 characters of
 `A-Z a-z 0-9 _ -` before any path is made from it; the `yt-` prefix keeps a
@@ -359,7 +367,7 @@ alike, since both run the same script. A record holds:
 - Gemini's finish reason (OpenRouter's `native_finish_reason`), OpenRouter's
   `usage` exactly as returned, with the cost in dollars, the provider and
   service tier that served it, and the thought summary (`message.reasoning`)
-- the path of the saved answer (and of any `--output` copy), or the error;
+- the path of the saved answer, or the error;
   for a request that waited for an identical one, which one it waited for
 
 The thought summary is Google's summary of the model's reasoning, not the

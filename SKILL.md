@@ -41,13 +41,13 @@ holds for it. Change this list whenever the skill's needs change.
     `scripts/STORE_README.md`, changes) and `settings.json`;
   - in the store, each video's media and every answer, from Gemini or the
     speech-to-text model, and its record; a line for every request to Gemini,
-    to the speech-to-text model and to YouTube; YouTube's whole reply
-    to each request that was not ok; the YouTube session, shared with the
-    web connector;
+    to the speech-to-text model and to YouTube; each video's captions, read
+    from YouTube once; YouTube's whole reply to each request that was not
+    ok; the YouTube session, shared with the web connector;
   - clips and stills in the system's temporary folder, deleted after each
     request;
-  - only where the user asks: a copy of an answer (`--output`) or a captions
-    transcript (`scripts/youtube_video.mjs`);
+  - only where the user asks: a copy of an answer, made with `store.py
+    copy`;
   - at install only, `scripts/node_modules` in the installed skill;
   - at setup of the optional MCP server only, `~/.claude/mcp-servers/youtube`
     and the `youtube` entry in `~/.claude.json`.
@@ -91,7 +91,13 @@ node "${CLAUDE_SKILL_DIR}/scripts/youtube_video.mjs" captions VIDEO --start 60 -
 
 They come as paragraphs, each starting with a timestamped link to cite. They
 are always in the spoken language, never a translation: if the user wants
-another language, translate them yourself.
+another language, translate them yourself. The first read of a video's
+captions keeps the whole track in the store (`captions_0-ENDs_ID.md`), and
+later reads come from there without asking YouTube; the header says which,
+and when they were read from YouTube. A video without captions keeps
+nothing, since YouTube may add them later. To read kept captions from YouTube
+again, as when the user expects them to have changed, delete them with
+`store.py delete-answer` first.
 
 Tell these answers apart:
 
@@ -117,12 +123,6 @@ Tell these answers apart:
 - "No captions from S to E seconds" means that range lies outside the
   captions; the message says where they are.
 
-Captions can be fetched again at no cost, so do not store them for later use.
-When the user wants a transcript kept, save it where they ask:
-
-```sh
-node "${CLAUDE_SKILL_DIR}/scripts/youtube_video.mjs" captions VIDEO --output OUTPUT.md
-```
 
 Do not read captions through the YouTube MCP server's tools
 (`get-video-transcript`, `enhanced-transcript`, `get-key-moments`,
@@ -140,7 +140,7 @@ sh "${CLAUDE_SKILL_DIR}/scripts/setup_youtube_mcp.sh"
 
 ## Saved Gemini material: the store
 
-Every Gemini answer is saved in the store, `~/YouTube_store` (or
+Every answer is saved in the store, `~/YouTube_store` (or
 `$YOUTUBE_STORE`), with the video's kept media, one folder per video; its
 `README.md` describes the layout. `brief`, run when the video first came up,
 says whether anything saved may cover the need; look closer before any Gemini
@@ -151,6 +151,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" list
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" brief -- VIDEO_ID
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" show -- VIDEO_ID
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" read -- VIDEO_ID NAME
+python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" copy -- VIDEO_ID NAME FILE
 ```
 
 `brief` sums up in one line what is saved for a video: each answer's kind and
@@ -159,7 +160,10 @@ its span, settings, date and, for a request that reached Gemini, how long it
 took, its finish reason, tokens and cost:
 `transcript_START-ENDs_ID.json`, `question_START-ENDs_ID.md` or
 `stills_TIMESs_ID.md` from Gemini, `speech_START-ENDs_ID.md` from the
-speech-to-text model, with times in seconds. `read` with `NAME.record.json`
+speech-to-text model, `captions_0-ENDs_ID.md` from YouTube, with times in
+seconds. The store keeps one copy of each; when the user wants a copy of an
+answer, `copy` puts one in the file they name, outside the store (with
+`--overwrite` to replace a file), and nothing else makes copies. `read` with `NAME.record.json`
 gives the full record, the prompt included. If an answer covers what you need,
 read it and do not call Gemini. A transcript marked `OLDER prompt` was made
 with an earlier transcript prompt; it is still usable, but tell the user. A
@@ -185,7 +189,7 @@ refused, send it in parts with `--start` and `--end`. The first request on a
 video downloads only its audio track, about 1 MB a minute, never the video.
 
 The answer is saved in the store as `speech_START-ENDs_ID.md`, named on the
-first stderr line, and printed (or copied with `--output FILE`): a short header,
+first stderr line, and printed: a short header,
 then one line per stretch of speech, `[MM:SS.mmm] S0: text`, with times in the
 video. Read the header and pass on what it says:
 
@@ -250,7 +254,7 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
 
 Every answer, of any kind, is saved in the store, and its first stderr line
 (`answer: PATH`) names the file before anything is sent. The answer is also
-printed; `--output FILE` puts a copy where the user wants one instead.
+printed; for a copy where the user wants one, use `store.py copy`.
 
 A transcript marks doubt inside each segment's text, by the quality of the
 sound: `{word?}` is Gemini's best reading of a faint, masked, distorted or

@@ -45,7 +45,8 @@ MB_PER_MINUTE = 9
 AUDIO_MB_PER_MINUTE = 1
 RECENT_SECONDS = 24 * 3600
 RECORD = ".record.json"
-# A speech-to-text answer's whole reply, with every word's times (transcribe.py).
+# The service's whole reply: a speech-to-text answer's, with every word's
+# times (transcribe.py), or YouTube's caption events (youtube_video.mjs).
 REPLY = ".reply.json"
 STATES = (".running", ".partial")
 
@@ -461,6 +462,11 @@ def answer_line(name, record, state, current_prompt=None):
     """One answer, with what a later session needs to judge it."""
     if record is None:
         return f"  {name}  [{state}]"
+    if record.get("mode") == "captions":
+        track = record.get("track") or {}
+        return (f"  {name}  [{state}]  captions {record.get('start')}-{record.get('end')}s; YouTube's "
+                f"{track.get('name') or track.get('language') or 'track'} ({track.get('kind', 'kind unknown')}); "
+                f"read from YouTube {record.get('fetched') or 'at an unknown time'}; free")
     if record.get("mode") == "stills":
         what = "stills at " + ", ".join(f"{time:g}s" for time in record.get("stills", {}).get("asked", []))
     else:
@@ -577,6 +583,23 @@ def read(video, name):
     return answer_path(video, name).read_text(encoding="utf-8")
 
 
+def copy(video, name, destination, overwrite=False):
+    """Copy one answer (or its record) to destination, a file outside the
+    store: the one way to give the user a copy of an answer, for Claude Code
+    and the web connector alike. The store keeps its own copy."""
+    source = answer_path(video, name)
+    destination = Path(destination).resolve()
+    if destination.is_relative_to(root().resolve()):
+        raise StoreError(f"{destination} is inside the store; copy an answer to a file outside it")
+    if destination.exists() and not overwrite:
+        raise StoreError(f"{destination} already exists; give --overwrite to replace it")
+    if destination.is_dir():
+        raise StoreError(f"{destination} is a folder; give a file name")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+    return f"Copied {name} of {video} to {destination}"
+
+
 def delete_media(video, video_only=False):
     """Delete a video's kept media, or only its video stream; its answers stay.
     Refused while a request on the video is running."""
@@ -613,18 +636,21 @@ def delete_answer(video, name):
 
 
 def main(arguments=None, current_prompt=None):
-    parser = argparse.ArgumentParser(description="The YouTube store: list it, sum up, show or read a video's "
-                                                 "material, delete media or an answer.")
+    parser = argparse.ArgumentParser(description="The YouTube store: list it, sum up, show, read or copy a "
+                                                 "video's material, delete media or an answer.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list")
-    for name in ("brief", "show", "read", "delete", "delete-answer"):
+    for name in ("brief", "show", "read", "copy", "delete", "delete-answer"):
         command = commands.add_parser(name)
         if name == "delete":
             command.add_argument("--video-only", action="store_true",
                                  help="delete only the video stream and keep the audio, which transcripts need")
         command.add_argument("video", help="a YouTube link, or an ID after --")
-        if name in ("read", "delete-answer"):
+        if name in ("read", "copy", "delete-answer"):
             command.add_argument("name", help="the answer's name, as show gives it")
+        if name == "copy":
+            command.add_argument("destination", help="the file to copy it to, outside the store")
+            command.add_argument("--overwrite", action="store_true", help="replace the file if it exists")
     args = parser.parse_args(arguments)
     try:
         if args.command == "list":
@@ -639,6 +665,8 @@ def main(arguments=None, current_prompt=None):
             print(show(video, current_prompt))
         elif args.command == "read":
             print(read(video, args.name), end="")
+        elif args.command == "copy":
+            print(copy(video, args.name, args.destination, args.overwrite))
         elif args.command == "delete":
             print(delete_media(video, args.video_only))
         else:

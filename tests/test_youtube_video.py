@@ -308,15 +308,60 @@ class CommandTests(unittest.TestCase):
         for result in (refused, private):
             self.assertNotIn("has no captions", result.stderr)
 
-    def test_captions_for_a_range_are_printed_or_saved(self):
+    def test_captions_for_a_range_are_printed_and_the_whole_track_is_kept_in_the_store(self):
         url = "https://www.youtube.com/watch?v=talkTalkTa1"
         result = self.run_script("captions", "talkTalkTa1", "--start", "60", "--end", "120")
-        self.assertEqual(result.stdout, f"# A talk\n\n- Video: {url}\n- Captions: English (auto-generated), unedited\n\n"
+        request = recorded(self.store)[-1]["id"]
+        name = f"captions_0-125s_{request}.md"
+        self.assertEqual(result.stdout, f"# A talk\n\n- Video: {url}\n- Captions: English (auto-generated), unedited\n"
+                         f"- Read from YouTube now and kept in the store as {name}\n\n"
                          f"[01:01]({url}&t=61s) a minute in nearly two\n")
-        output = self.folder / "saved.md"
-        result = self.run_script("captions", "talkTalkTa1", "--output", str(output))
-        self.assertEqual(result.stdout, f"Saved the captions to {output}\n")
-        self.assertIn("first words", output.read_text())
+        folder = self.store / "video_data/yt-talkTalkTa1/material"
+        self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                         [name, f"{name}.record.json", f"{name}.reply.json"])
+        kept = (folder / name).read_text()
+        self.assertIn("first words", kept)
+        self.assertIn("nearly two", kept)
+        self.assertEqual((folder / f"{name}.reply.json").read_text(), CaptionServer.files["/talk"])
+        record = json.loads((folder / f"{name}.record.json").read_text())
+        fetched = record.pop("fetched")
+        self.assertRegex(fetched, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertIn(f"- Read from YouTube at {fetched}", kept)
+        self.assertEqual(record, {
+            "id": request, "video": url, "mode": "captions", "start": 0, "end": 125, "source": "YouTube",
+            "track": {"language": "en", "kind": "asr", "name": "English (auto-generated)"}, "title": "A talk",
+            "caller": "claude-code", "answer": str(folder / name), "outcome": "ok"})
+        self.assertEqual(json.loads((folder.parent / "info.json").read_text()),
+                         {"id": "talkTalkTa1", "title": "A talk", "channel": "A channel", "duration": 125})
+
+    def test_kept_captions_are_read_from_the_store_without_asking_youtube(self):
+        self.run_script("captions", "talkTalkTa1")
+        requests = len(recorded(self.store))
+        name = f"captions_0-125s_{recorded(self.store)[-1]['id']}.md"
+        fetched = json.loads((self.store / f"video_data/yt-talkTalkTa1/material/{name}.record.json").read_text())["fetched"]
+        result = self.run_script("captions", "talkTalkTa1", "--start", "60", "--end", "120")
+        url = "https://www.youtube.com/watch?v=talkTalkTa1"
+        self.assertEqual(result.stdout, f"# A talk\n\n- Video: {url}\n- Captions: English (auto-generated), unedited\n"
+                         f"- Kept in the store as {name}, read from YouTube at {fetched}\n\n"
+                         f"[01:01]({url}&t=61s) a minute in nearly two\n")
+        self.assertEqual(len(recorded(self.store)), requests)
+        missing = self.run_script("captions", "talkTalkTa1", "--start", "500")
+        self.assertEqual(missing.stderr.strip(), "No captions from 500 to the end seconds; this video's captions run "
+                         "from 1 to 119 seconds")
+
+    def test_kept_captions_that_cannot_be_read_say_how_to_read_them_again(self):
+        self.run_script("captions", "talkTalkTa1")
+        folder = self.store / "video_data/yt-talkTalkTa1/material"
+        next(folder.glob("*.reply.json")).unlink()
+        result = self.run_script("captions", "talkTalkTa1")
+        self.assertEqual(result.returncode, 1)
+        self.assertRegex(result.stderr.strip(), r"^The kept captions captions_0-125s_\S+\.md of talkTalkTa1 cannot be "
+                         r"read \(.*\); delete them \(store\.py delete-answer, or delete_answer\) to read the "
+                         r"captions from YouTube again$")
+
+    def test_a_video_without_captions_keeps_nothing(self):
+        self.run_script("captions", "silentVide1")
+        self.assertFalse((self.store / "video_data").exists())
 
     def test_a_range_without_captions_says_where_the_captions_are(self):
         result = self.run_script("captions", "talkTalkTa1", "--start", "500", "--end", "600")
@@ -472,6 +517,10 @@ await videoDetails('talkTalkTa1', { caller: 'connector' });
         self.assertIn("Title: A talk", result.stdout)
         self.assertIn(f"This request to YouTube could not be recorded in {blocked}", result.stderr)
         self.assertIn(f"The YouTube session could not be kept in {blocked / 'youtube-session'}", result.stderr)
+        result = self.run_script("captions", "talkTalkTa1", env=in_store(blocked))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("- Read from YouTube now; not kept\n", result.stdout)
+        self.assertIn(f"The captions could not be kept in {blocked / 'video_data/yt-talkTalkTa1/material'}", result.stderr)
 
     def test_the_caller_is_recorded(self):
         caller = """

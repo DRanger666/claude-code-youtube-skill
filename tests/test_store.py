@@ -107,9 +107,10 @@ class LayoutFileTests(StoreTest):
         names = ["settings.json", store.requests_file().name, "video_data/", f"{store.PREFIX}VIDEO_ID/", "info.json",
                  "media/", "video.EXT", "audio.EXT", f"{store.MATERIAL}/", f"NAME{store.RECORD}", *(f"NAME{state}" for state in
                  store.STATES), "transcript_START-ENDs_ID.json", "question_START-ENDs_ID.md", "stills_TIMESs_ID.md",
-                 "speech_START-ENDs_ID.md",
+                 "speech_START-ENDs_ID.md", "captions_0-ENDs_ID.md",
                  *(f"`{key}` ({value})" for key, value in store.DEFAULT_SETTINGS.items())]
         commands = ["store.py list", "store.py brief -- VIDEO_ID", "store.py show -- VIDEO_ID", "store.py read -- VIDEO_ID NAME",
+                    "store.py copy -- VIDEO_ID NAME FILE",
                     "store.py delete -- VIDEO_ID", "store.py delete --video-only -- VIDEO_ID",
                     "store.py delete-answer -- VIDEO_ID NAME"]
         for name in names + commands:
@@ -123,6 +124,7 @@ class LayoutFileTests(StoreTest):
         taken = usage().split("{", 1)[1].split("}", 1)[0].split(",")
         self.assertEqual(sorted(taken), sorted({command.split()[1] for command in commands}))
         self.assertIn("--video-only", usage("delete"))
+        self.assertIn("--overwrite", usage("copy"))
 
 
 class OldMaterialFolderTests(StoreTest):
@@ -377,6 +379,49 @@ class DeleteTests(StoreTest):
         for name in ["../info.json", "../../../settings.json", ".a.json.tmp", ""]:
             with self.assertRaisesRegex(store.StoreError, "^Not an answer name"):
                 store.read("aaaaaaaaaaa", name)
+
+
+class CopyTests(StoreTest):
+    def test_an_answer_is_copied_out_of_the_store_and_the_store_keeps_its_own(self):
+        self.answer("aaaaaaaaaaa", "speech_0-60s_x.md", text="a transcript\n")
+        target = self.root.parent / "files" / "Talks" / "talk.md"
+        self.assertEqual(store.copy("aaaaaaaaaaa", "speech_0-60s_x.md", target),
+                         f"Copied speech_0-60s_x.md of aaaaaaaaaaa to {target}")
+        self.assertEqual(target.read_text(), "a transcript\n")
+        self.assertTrue((store.material_folder("aaaaaaaaaaa") / "speech_0-60s_x.md").exists())
+
+    def test_a_copy_never_replaces_a_file_unless_asked_and_never_goes_into_the_store(self):
+        self.answer("aaaaaaaaaaa", "a.md", text="new\n")
+        target = self.root.parent / "a.md"
+        target.write_text("old\n")
+        with self.assertRaisesRegex(store.StoreError, "already exists; give --overwrite to replace it$"):
+            store.copy("aaaaaaaaaaa", "a.md", target)
+        self.assertEqual(target.read_text(), "old\n")
+        store.copy("aaaaaaaaaaa", "a.md", target, overwrite=True)
+        self.assertEqual(target.read_text(), "new\n")
+        with self.assertRaisesRegex(store.StoreError, "is inside the store; copy an answer to a file outside it$"):
+            store.copy("aaaaaaaaaaa", "a.md", self.root / "elsewhere.md")
+        with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named b.md$"):
+            store.copy("aaaaaaaaaaa", "b.md", self.root.parent / "b.md")
+
+    def test_the_copy_command(self):
+        self.answer("aaaaaaaaaaa", "a.md")
+        target = self.root.parent / "a.md"
+        code, out, _ = self.run_command("copy", "--", "aaaaaaaaaaa", "a.md", str(target))
+        self.assertEqual((code, out), (0, f"Copied a.md of aaaaaaaaaaa to {target}\n"))
+        code, _, err = self.run_command("copy", "--overwrite", "--", "aaaaaaaaaaa", "a.md", str(target))
+        self.assertEqual((code, err), (0, ""))
+
+
+class CaptionsListingTests(StoreTest):
+    def test_kept_captions_are_listed_as_youtubes_free_track(self):
+        name = "captions_0-125s_20261207T010000Z-ab12.md"
+        self.answer("aaaaaaaaaaa", name, mode="captions", start=0, end=125, fetched="2026-12-07T01:00:00Z",
+                    track={"language": "bn", "kind": "asr", "name": "Bengali (auto-generated)"})
+        line = store.show("aaaaaaaaaaa").splitlines()[-1]
+        self.assertEqual(line, f"  {name}  [ok]  captions 0-125s; YouTube's Bengali (auto-generated) (asr); "
+                         "read from YouTube 2026-12-07T01:00:00Z; free")
+        self.assertIn("captions 0-125s", store.brief("aaaaaaaaaaa"))
 
 
 class NotStoredTests(StoreTest):
