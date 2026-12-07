@@ -6,9 +6,8 @@ usable captions, a speech-to-text model transcribes the sound; Gemini answers
 what captions cannot supply, such as a slide or a board. Both go through
 OpenRouter.
 
-It comes from [`codex-youtube-skill`](https://github.com/DRanger666/codex-youtube-skill),
-which began as a ChatGPT Work skill. The shared history is kept here, and much of
-what it built was later removed as more machinery than the job needed.
+It is a fork of [`codex-youtube-skill`](https://github.com/DRanger666/codex-youtube-skill);
+the two share their early git history.
 
 ## Requirements
 
@@ -62,14 +61,13 @@ resume the session to load it. Its `YOUTUBE_API_KEY` goes in the `env` block of
 the `youtube` server in `~/.claude.json`; edit the file directly, because
 `claude mcp add --env` would put the key in a command line.
 
-The skill reads no captions through this server, though it once did. Its
+The skill reads no captions through this server. Its
 caption tools pick the track in their own way: with no language a dubbed
 video's track can come back in another language, and with a language that has
 no track YouTube's machine translation comes back, unmarked. They
 also take a reply from YouTube that lacks the video, as when YouTube asks the
-client to sign in, for a video without captions; on 2026-12-03 the same flaw
-in this skill's own script sent Claude to pay Gemini for a transcript the
-captions already gave. The skill's `scripts/youtube_video.mjs` fixes both, so
+client to sign in, for a video without captions, which sends Claude to pay
+Gemini for a transcript the captions would have given. The skill's `scripts/youtube_video.mjs` fixes both, so
 captions come from it alone, in Claude Code and in the web connector alike.
 
 ## Keys
@@ -236,9 +234,9 @@ timestamps from the start of the clip to the start of the video. The schema
 goes as a strict `response_format`.
 
 Doubt is marked inside the text, word by word, by the quality of the sound:
-`{word?}`, `[unclear]` and `[crosstalk]`. This replaced a per-segment
-`audibility` label (clear, uncertain, inaudible) that the schema never defined
-and that marked a Bengali debate's crosstalk clear in most of 8 answers. The
+`{word?}`, `[unclear]` and `[crosstalk]`. A per-segment `audibility` label
+(clear, uncertain, inaudible) is not used: it marked a Bengali debate's
+crosstalk clear in most of 8 answers. The
 prompt also tells Gemini that YouTube audio is often harder than it sounds and
 to reason more carefully where it notices that. With both, at thinking
 `medium`, each of 3 debate answers marked doubt at the places Gemini on the web
@@ -276,9 +274,8 @@ stretch of speech with its time and speaker number; a segment over 30 seconds
 is split at sentence ends by its words' times. The whole reply is kept beside
 it (`NAME.reply.json`), with times moved to the video's.
 
-It was added because OpenRouter stopped serving Google's models to this
-account on 2026-12-04, which left the skill without a way to transcribe, and
-because it is cheap and fast: $0.10 an hour of audio (Microsoft's price until
+It gives the skill a way to transcribe that does not depend on Gemini being
+reachable through OpenRouter, and it is cheap and fast: $0.10 an hour of audio (Microsoft's price until
 the end of 2026), against Gemini's clips. Microsoft's own figures put it first
 among the models it compared on Bengali and Hindi, ahead of Gemini 3.5
 Transcribe and ElevenLabs Scribe v2; no independent test of it on those
