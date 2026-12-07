@@ -21,10 +21,11 @@ question: built for Claude Code on the user's computer, it keeps what that
 setting needs and removed the rest, over-engineering included, so that it
 stays maintainable. Captions come from its own script, everything it keeps is
 in one store on the computer's disk, and each kind of request has one route.
-The same computer also serves Claude on the web:
-[`claude-web-youtube-connector`](https://github.com/DRanger666/claude-web-youtube-connector)
-runs a server on it, reached from the internet through Tailscale Funnel, which
-uses this skill's scripts and store.
+Claude on the web uses the same skill through
+[`claude-web-youtube-connector`](https://github.com/DRanger666/claude-web-youtube-connector),
+its interface for claude.ai: a server on the same computer, reached from the
+internet through Tailscale Funnel, that runs this skill's scripts on its store.
+The skill and the connector are one project.
 
 ## Requirements
 
