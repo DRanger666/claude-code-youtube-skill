@@ -46,8 +46,9 @@ holds for it. Change this list whenever the skill's needs change.
     ok; the YouTube session, shared with the web connector;
   - clips and stills in the system's temporary folder, deleted after each
     request;
-  - only where the user asks: a copy of an answer, made with `store.py
-    copy`;
+  - only where the user asks: a copy of an answer (`store.py copy`), or
+    notes you write for the user, in the store's `files/` unless they name
+    another place;
   - at install only, `scripts/node_modules` in the installed skill;
   - at setup of the optional MCP server only, `~/.claude/mcp-servers/youtube`
     and the `youtube` entry in `~/.claude.json`.
@@ -162,8 +163,13 @@ took, its finish reason, tokens and cost:
 `stills_TIMESs_ID.md` from Gemini, `speech_START-ENDs_ID.md` from the
 speech-to-text model, `captions_0-ENDs_ID.md` from YouTube, with times in
 seconds. The store keeps one copy of each; when the user wants a copy of an
-answer, `copy` puts one in the file they name, outside the store (with
-`--overwrite` to replace a file), and nothing else makes copies. `read` with `NAME.record.json`
+answer, `copy` puts one in the file they name, by default in the store's
+`files/` folder (`~/YouTube_store/files/`, beside `video_data/`), or outside
+the store if they name a place there (with `--overwrite` to replace a file);
+nothing else makes copies. `files/` is the user's folder, shared with
+claude.ai: notes or summaries the user asks you to keep go there too, and
+files they put there are theirs to point you to. Never delete anything in
+it. `read` with `NAME.record.json`
 gives the full record, the prompt included. If an answer covers what you need,
 read it and do not call Gemini. A transcript marked `OLDER prompt` was made
 with an earlier transcript prompt; it is still usable, but tell the user. A

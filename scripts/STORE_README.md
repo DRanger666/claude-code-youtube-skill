@@ -4,7 +4,8 @@ The work-with-youtube skill keeps here what took money or time to get: each
 YouTube video's downloaded media, every answer Gemini gave about it, every
 transcript a speech-to-text model made of it, and its captions from YouTube,
 each kept once. It also records every request it makes to Gemini, to the
-speech-to-text model and to YouTube, and keeps its YouTube session. The
+speech-to-text model and to YouTube, and keeps its YouTube session. `files/`
+is yours. The
 skill writes this file and rewrites it when its own copy changes, so edits made
 here are lost; the copy is `scripts/STORE_README.md` in the skill.
 
@@ -17,6 +18,7 @@ YouTube_store/
   youtube-requests.jsonl     every request to YouTube, one JSON record per line
   youtube-replies/           YouTube's whole reply to each request that was not ok
   youtube-session/           the YouTube session Claude Code and the connector share
+  files/                     yours: Claude's notes, copies of answers, files you put here for Claude
   video_data/
     yt-VIDEO_ID/             one folder per video
       info.json              title, channel, length, and when it was last used
@@ -84,6 +86,19 @@ YouTube may add them later. To read a video's captions from YouTube again,
 delete the kept ones with `delete-answer`. (Kept since 2026-12-07; before
 that captions were read from YouTube every time.)
 
+`files/` is your folder: notes and summaries Claude writes when you ask,
+copies of answers you asked for (`store.py copy`), and anything you put there
+for Claude to read. The skill and the web connector write there only when
+asked and never delete anything there; the web connector's file tools
+(`save_file`, `read_file`, `list_files`, `copy_answer`) reach this folder and
+nothing else in the store. It does not count toward `max_media_gb`. Deleting
+the whole store deletes it too. Until 2026-12-07 it was a folder of its own,
+`~/YouTube_from_Claude`: the skill moves what is there into `files/` (an entry
+whose name is taken stays), removes the old folder once empty, and rewrites
+the paths that named the moved files, in the answers' records and in the two
+request logs, the way it did for `material/` (above); nothing else in those
+lines changes.
+
 `youtube-session/` holds the anonymous visitor ID YouTube gave the skill, with
 its settings, and YouTube's player script. Claude Code and the connector use
 the same session, so YouTube sees one returning visitor, not a new one for
@@ -110,7 +125,7 @@ python3 store.py list                             every video: title, answers, m
 python3 store.py brief -- VIDEO_ID                one line: a video's answers by kind and span, media
 python3 store.py show -- VIDEO_ID                 one video's media and answers
 python3 store.py read -- VIDEO_ID NAME            an answer, or its NAME.record.json
-python3 store.py copy -- VIDEO_ID NAME FILE       copy an answer to FILE, outside the store
+python3 store.py copy -- VIDEO_ID NAME FILE       copy an answer to FILE, in files/ or outside the store
 python3 store.py delete -- VIDEO_ID               delete the video's media; answers stay
 python3 store.py delete --video-only -- VIDEO_ID  delete only the video stream, keep the audio
 python3 store.py delete-answer -- VIDEO_ID NAME   delete one answer and its record
@@ -118,5 +133,6 @@ python3 store.py delete-answer -- VIDEO_ID NAME   delete one answer and its reco
 
 An ID goes after `--`, since one can start with `-`. `copy` is the one way
 to give you a copy of an answer: the store keeps its own, and the copy is
-yours (`--overwrite` replaces an existing FILE). What the skill needs on
+yours, in `files/` unless you want it elsewhere (`--overwrite` replaces an
+existing FILE). What the skill needs on
 this computer is listed under Requirements in its `SKILL.md`.

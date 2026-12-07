@@ -107,7 +107,7 @@ class LayoutFileTests(StoreTest):
         names = ["settings.json", store.requests_file().name, "video_data/", f"{store.PREFIX}VIDEO_ID/", "info.json",
                  "media/", "video.EXT", "audio.EXT", f"{store.MATERIAL}/", f"NAME{store.RECORD}", *(f"NAME{state}" for state in
                  store.STATES), "transcript_START-ENDs_ID.json", "question_START-ENDs_ID.md", "stills_TIMESs_ID.md",
-                 "speech_START-ENDs_ID.md", "captions_0-ENDs_ID.md",
+                 "speech_START-ENDs_ID.md", "captions_0-ENDs_ID.md", f"{store.FILES}/",
                  *(f"`{key}` ({value})" for key, value in store.DEFAULT_SETTINGS.items())]
         commands = ["store.py list", "store.py brief -- VIDEO_ID", "store.py show -- VIDEO_ID", "store.py read -- VIDEO_ID NAME",
                     "store.py copy -- VIDEO_ID NAME FILE",
@@ -189,6 +189,44 @@ class OldMaterialFolderTests(StoreTest):
         self.assertEqual(sorted(path.name for path in new.iterdir()), ["a.md", "b.md"])
         self.assertEqual((new / "b.md").read_text(), "newer")
         self.assertEqual([path.name for path in old.iterdir()], ["b.md"])
+
+
+class OldFilesFolderTests(StoreTest):
+    """The user's files were in ~/YouTube_from_Claude, beside the store, until 2026-12-07."""
+
+    def test_the_old_folder_moves_into_files_and_paths_to_it_are_rewritten(self):
+        old = self.root.parent / "YouTube_from_Claude"
+        (old / "Ali Hassan").mkdir(parents=True)
+        (old / "Ali Hassan" / "Hegel.md").write_text("notes")
+        (old / "taken.md").write_text("old")
+        store.files_folder().mkdir(parents=True)
+        (store.files_folder() / "taken.md").write_text("newer")
+        self.answer("aaaaaaaaaaa", "a.md", imported={"from": f"{old}/Ali Hassan/Hegel.md"},
+                    output=f"{old}/taken.md")
+        log = [{"id": "x", "imported": {"from": f"{old}/Ali Hassan/Hegel.md"}}, {"id": "y", "output": f"{old}/taken.md"}]
+        store.requests_file().write_text("".join(json.dumps(line) + "\n" for line in log))
+        store.settings()
+        new = store.files_folder()
+        self.assertEqual((new / "Ali Hassan" / "Hegel.md").read_text(), "notes")
+        self.assertEqual((new / "taken.md").read_text(), "newer")
+        self.assertEqual([path.name for path in old.iterdir()], ["taken.md"])
+        record = json.loads((store.material_folder("aaaaaaaaaaa") / f"a.md{store.RECORD}").read_text())
+        self.assertEqual((record["imported"]["from"], record["output"]), (f"{new}/Ali Hassan/Hegel.md", f"{old}/taken.md"))
+        lines = [json.loads(line) for line in store.requests_file().read_text().splitlines()]
+        self.assertEqual(lines, [{"id": "x", "imported": {"from": f"{new}/Ali Hassan/Hegel.md"}},
+                                 {"id": "y", "output": f"{old}/taken.md"}])
+
+    def test_an_emptied_old_folder_is_removed_and_nothing_happens_without_one(self):
+        old = self.root.parent / "YouTube_from_Claude"
+        old.mkdir()
+        (old / "a.md").write_text("a")
+        store.settings()
+        self.assertFalse(old.exists())
+        self.assertEqual((store.files_folder() / "a.md").read_text(), "a")
+        store.requests_file().write_text("{}\n")
+        os.utime(store.requests_file(), ns=(1, 1))
+        store.settings()
+        self.assertEqual(store.requests_file().stat().st_mtime_ns, 1)
 
 
 class SpaceTests(StoreTest):
@@ -399,8 +437,11 @@ class CopyTests(StoreTest):
         self.assertEqual(target.read_text(), "old\n")
         store.copy("aaaaaaaaaaa", "a.md", target, overwrite=True)
         self.assertEqual(target.read_text(), "new\n")
-        with self.assertRaisesRegex(store.StoreError, "is inside the store; copy an answer to a file outside it$"):
+        with self.assertRaisesRegex(store.StoreError, "is inside the store but not in its files/ folder; copy an answer "
+                                                      "into .*/files or outside the store$"):
             store.copy("aaaaaaaaaaa", "a.md", self.root / "elsewhere.md")
+        store.copy("aaaaaaaaaaa", "a.md", store.files_folder() / "Talks" / "a.md")
+        self.assertEqual((store.files_folder() / "Talks" / "a.md").read_text(), "new\n")
         with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named b.md$"):
             store.copy("aaaaaaaaaaa", "b.md", self.root.parent / "b.md")
 

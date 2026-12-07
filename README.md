@@ -128,7 +128,12 @@ answer is kept, one-off questions too, since each one was paid for. The store ke
 each answer; `store.py copy` gives the user a copy of one, after it has been
 read. Until 2026-12-07 the request scripts' `--output` (and the connector's
 `save_as`) wrote a second copy when the request was sent, which nothing in the
-store knew about and which deleting the answer left behind. A request
+store knew about and which deleting the answer left behind. The user's own
+files, copies included, live in the store's `files/`, which Claude Code and the
+web connector share; until 2026-12-07 they were in a second folder,
+`~/YouTube_from_Claude`, which the skill moves into `files/` (one application,
+one folder). The connector's file tools reach `files/` and nothing else in the
+store, which also holds the YouTube session and every record. A request
 identical to one in progress waits for it and uses its answer (`--repeat` sends
 it anyway). The video ID is checked to be exactly 11 characters of
 `A-Z a-z 0-9 _ -` before any path is made from it; the `yt-` prefix keeps a

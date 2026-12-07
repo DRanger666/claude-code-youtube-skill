@@ -113,6 +113,26 @@ def material_folder(video):
     return folder(video) / MATERIAL
 
 
+# The user's own files: Claude's notes and summaries, copies of answers the
+# user asked for, and whatever the user puts there for Claude to read. The
+# skill and the connector write there only when asked, and never delete
+# anything there. The web connector's file tools reach this folder and
+# nothing else in the store. Until 2026-12-07 it was a folder of its own,
+# ~/YouTube_from_Claude (owner, 2026-12-07: one application, one folder).
+FILES = "files"
+
+
+def files_folder():
+    return root() / FILES
+
+
+def old_files_folder():
+    """The old folder, ~/YouTube_from_Claude, found beside the store: that is
+    where it was for the default store, ~/YouTube_store, and a store made
+    elsewhere (as tests make theirs) never reaches into the home folder."""
+    return root().parent / "YouTube_from_Claude"
+
+
 # Taken around every append to a request log and around the rewrite of the
 # logs when old folders move, so an append never lands in a file being replaced.
 LOG_LOCK = ".log.lock"
@@ -185,6 +205,55 @@ def move_old_material():
                 rewrite(path)
 
 
+def move_old_files():
+    """Move what is in ~/YouTube_from_Claude, the user's files folder until
+    2026-12-07, into the store's files/, and remove the old folder once
+    empty. Then the paths that named the moved files, in the answers' records
+    and in the request logs (an imported answer's source, a copy's output),
+    are rewritten to files/. An entry whose name is already taken in files/
+    stays where it is, and so do the paths into it."""
+    old = old_files_folder()
+    if not old.is_dir() or old.resolve() == files_folder().resolve():
+        return
+    with log_lock(root()):
+        new = files_folder()
+        new.mkdir(parents=True, exist_ok=True)
+        moved, left = False, set()
+        for entry in sorted(old.iterdir()):
+            if (new / entry.name).exists():
+                left.add(entry.name)
+                continue
+            try:
+                entry.rename(new / entry.name)
+            except FileNotFoundError:  # moved by another process at the same moment
+                continue
+            moved = True
+        try:
+            old.rmdir()
+        except OSError:
+            pass
+        if not moved:
+            return
+        pattern = re.compile(re.escape(str(old)) + '/([^"/]+)([^"]*)(?=")')
+
+        def new_path(match):
+            if match.group(1) in left:
+                return match.group(0)
+            return f"{new}/{match.group(1)}{match.group(2)}"
+
+        def rewrite(path):
+            text = path.read_text(encoding="utf-8")
+            changed = pattern.sub(new_path, text)
+            if changed != text:
+                write_atomic(path, changed)
+
+        for path in root().glob(f"video_data/{PREFIX}*/{MATERIAL}/*{RECORD}"):
+            rewrite(path)
+        for path in (requests_file(), speech_requests_file()):
+            if path.exists():
+                rewrite(path)
+
+
 def write_atomic(path, data):
     """Write to a temporary file beside path, then rename it into place, so a
     reader never sees half a file."""
@@ -231,6 +300,7 @@ def prepare():
     if current != text:
         write_atomic(readme, text)
     move_old_material()
+    move_old_files()
 
 
 def settings():
@@ -584,13 +654,16 @@ def read(video, name):
 
 
 def copy(video, name, destination, overwrite=False):
-    """Copy one answer (or its record) to destination, a file outside the
-    store: the one way to give the user a copy of an answer, for Claude Code
-    and the web connector alike. The store keeps its own copy."""
+    """Copy one answer (or its record) to destination: in the store's files/,
+    or a file outside the store; the one way to give the user a copy of an
+    answer, for Claude Code and the web connector alike. The store keeps its
+    own copy."""
     source = answer_path(video, name)
     destination = Path(destination).resolve()
-    if destination.is_relative_to(root().resolve()):
-        raise StoreError(f"{destination} is inside the store; copy an answer to a file outside it")
+    if (destination.is_relative_to(root().resolve())
+            and not destination.is_relative_to(files_folder().resolve() / "")):
+        raise StoreError(f"{destination} is inside the store but not in its {FILES}/ folder; copy an answer "
+                         f"into {files_folder()} or outside the store")
     if destination.exists() and not overwrite:
         raise StoreError(f"{destination} already exists; give --overwrite to replace it")
     if destination.is_dir():
