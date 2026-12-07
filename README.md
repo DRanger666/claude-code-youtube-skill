@@ -325,8 +325,9 @@ stretch where doubt matters. Speakers are numbers, not names, and hold only
 within one request. Not built: a list of key terms to help with names and
 terms (OpenRouter's `keyterms`, which this model supports), and splitting long
 audio; neither has been tried. Choosing a video's terms would take Claude's and
-the user's judgment, so it would need its own design. A language hint is not
-among the parameters this model supports. No request has needed splitting so far: a 2 h 21 min
+the user's judgment, so it would need its own design. A prompt or a language
+hint is untested: OpenRouter's list of this model's parameters does not
+include them. No request has needed splitting so far: a 2 h 21 min
 livestream went through in one request (2026-12-05), though only about 23
 minutes of it had speech.
 
