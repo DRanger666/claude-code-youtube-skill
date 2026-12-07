@@ -508,7 +508,7 @@ def stored(video):
 
 def answer_path(video, name):
     """A file of the video's answers, by the name show() gives (or that name
-    plus .record.json or .partial); nothing outside its material folder."""
+    plus .record.json, .reply.json or .partial); nothing outside its material folder."""
     if not name or "/" in name or name.startswith("."):
         raise StoreError(f"Not an answer name: {name!r}")
     path = material_folder(stored(video)) / name
@@ -588,7 +588,8 @@ def main(arguments=None, current_prompt=None):
                                  help="delete only the video stream and keep the audio, which transcripts need")
         command.add_argument("video", help="a YouTube link, or an ID after --")
         if name in ("read", "copy", "delete-answer"):
-            command.add_argument("name", help="the answer's name, as show gives it")
+            command.add_argument("name", help="the answer's name, as show gives it; for read and copy also "
+                                              "NAME.record.json or NAME.reply.json")
         if name == "copy":
             command.add_argument("destination", help="the file to copy it to, outside the store")
             command.add_argument("--overwrite", action="store_true", help="replace the file if it exists")

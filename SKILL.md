@@ -162,7 +162,9 @@ took, its finish reason, tokens and cost:
 `transcript_START-ENDs_ID.json`, `question_START-ENDs_ID.md` or
 `stills_TIMESs_ID.md` from Gemini, `speech_START-ENDs_ID.md` from the
 speech-to-text model, `captions_0-ENDs_ID.md` from YouTube, with times in
-seconds. The store keeps one copy of each; when the user wants a copy of an
+seconds. `read` takes such a NAME, or NAME.record.json for its record, or,
+for a transcript or kept captions, NAME.reply.json for the service's whole
+reply (every word's times, or the caption events). The store keeps one copy of each; when the user wants a copy of an
 answer, `copy` puts one in the file they name, by default in the store's
 `files/` folder (`~/YouTube_store/files/`, beside `video_data/`), or outside
 the store if they name a place there (with `--overwrite` to replace a file);

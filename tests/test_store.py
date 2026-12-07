@@ -310,6 +310,13 @@ class DeleteTests(StoreTest):
         with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named a.json$"):
             store.delete_answer("aaaaaaaaaaa", "a.json")
 
+    def test_an_answer_its_record_and_its_reply_are_read_by_name(self):
+        self.answer("aaaaaaaaaaa", "speech_0-60s_A.md", text="[00:00.040] S0: words\n")
+        (store.material_folder("aaaaaaaaaaa") / f"speech_0-60s_A.md{store.REPLY}").write_text('{"words": []}')
+        self.assertEqual(store.read("aaaaaaaaaaa", "speech_0-60s_A.md"), "[00:00.040] S0: words\n")
+        self.assertEqual(json.loads(store.read("aaaaaaaaaaa", f"speech_0-60s_A.md{store.RECORD}"))["outcome"], "ok")
+        self.assertEqual(store.read("aaaaaaaaaaa", f"speech_0-60s_A.md{store.REPLY}"), '{"words": []}')
+
     def test_names_outside_the_videos_answers_are_refused(self):
         self.answer("aaaaaaaaaaa", "a.json")
         for name in ["../info.json", "../../../settings.json", ".a.json.tmp", ""]:
