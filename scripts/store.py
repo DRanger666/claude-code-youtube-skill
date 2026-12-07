@@ -102,8 +102,8 @@ def media_folder(video):
     return folder(video) / "media"
 
 
-# Everything made from a video: Gemini's answers and speech-to-text
-# transcripts; the kind at the start of each name says which service made it
+# Every answer for a video: Gemini's, the speech-to-text model's, and its
+# captions from YouTube (youtube_video.mjs writes those); the kind at the start of each name says which service made it
 # (STORE_README.md). Named gemini/ until 2026-12-05.
 MATERIAL = "material"
 OLD_MATERIAL = "gemini"
@@ -570,7 +570,7 @@ def stored(video):
 
 def answer_path(video, name):
     """A file of the video's answers, by the name show() gives (or that name
-    plus .record.json or .partial); nothing outside its gemini folder."""
+    plus .record.json or .partial); nothing outside its material folder."""
     if not name or "/" in name or name.startswith("."):
         raise StoreError(f"Not an answer name: {name!r}")
     path = material_folder(stored(video)) / name

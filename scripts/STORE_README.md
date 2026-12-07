@@ -2,9 +2,9 @@
 
 The work-with-youtube skill keeps here what took money or time to get: each
 YouTube video's downloaded media, every answer Gemini gave about it, every
-transcript a speech-to-text model made of it, and its captions from YouTube. It also records every
-request it makes to Gemini, to the speech-to-text model and to YouTube, and
-keeps its YouTube session. The
+transcript a speech-to-text model made of it, and its captions from YouTube,
+each kept once. It also records every request it makes to Gemini, to the
+speech-to-text model and to YouTube, and keeps its YouTube session. The
 skill writes this file and rewrites it when its own copy changes, so edits made
 here are lost; the copy is `scripts/STORE_README.md` in the skill.
 
@@ -23,10 +23,10 @@ YouTube_store/
       media/
         video.EXT            the video stream, 720p or the best below, no sound
         audio.EXT            the audio track
-      material/              what was had for the video: Gemini's answers, speech-to-text transcripts, YouTube's captions
+      material/              the video's answers: Gemini's, the speech-to-text model's, and its captions
         NAME                 an answer
-        NAME.record.json     its record: what was asked, the settings, the cost
-        NAME.reply.json      the whole reply: a speech-to-text answer's, every word's times, or YouTube's caption events
+        NAME.record.json     its record: what was asked, the settings, the cost (for captions: the track, when read)
+        NAME.reply.json      the service's whole reply: every word's times (speech-to-text), or the caption events
         NAME.partial         an answer that was cut off (no NAME then)
         NAME.running         a request still in progress
 ```

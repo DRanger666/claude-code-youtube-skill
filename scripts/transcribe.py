@@ -18,7 +18,7 @@ word from a guessed one, and the same audio sent twice came back with a few
 words different. Speakers are numbered by the model (S0, S1, ...), not named;
 the numbers hold only within one request, and one person can get two.
 
-The answer is saved in the store (store.py), in the video's answers folder,
+The answer is saved in the store (store.py), in the video's material/ folder,
 as speech_START-ENDs_ID.md: one line per stretch of speech, "[MM:SS.mmm]
 S0: text", in video time; a segment longer than LONG_SEGMENT_SECONDS is split
 at sentence ends by its words' times. The model's whole reply, its times moved
