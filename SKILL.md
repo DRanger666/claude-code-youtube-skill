@@ -178,8 +178,9 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/transcribe.py" --video-url URL
 
 Without `--start` and `--end` (seconds) it sends the whole video's sound in one
 request: a 45-minute Bengali debate took 19 seconds and cost $0.076. It costs
-$0.10 an hour of audio, a price Microsoft gives until the end of 2026. Longer
-audio than 45 minutes in one request has not been tried; if a long video is
+$0.10 an hour of audio, a price Microsoft gives until the end of 2026. No
+length limit is known: a 2 h 21 min livestream (34 MB of audio, mostly silent)
+went through in one request in 46 seconds for $0.24. If a long video is
 refused, send it in parts with `--start` and `--end`. The first request on a
 video downloads only its audio track, about 1 MB a minute, never the video.
 

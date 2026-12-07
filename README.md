@@ -306,8 +306,10 @@ transcript says so in its header, and SKILL.md has Claude judge the words and
 tell the user it is unverified; Gemini's transcript stays available for a
 stretch where doubt matters. Speakers are numbers, not names, and hold only
 within one request. Not built: keyword lists for names and terms
-(`phraseList` on Azure), a language hint, and splitting audio longer than
-45 minutes, none of which has been tried.
+(`phraseList` on Azure), a language hint, and splitting long audio, none of
+which has been tried. No request has needed splitting so far: a 2 h 21 min
+livestream went through in one request (2026-12-05), though only about 23
+minutes of it had speech.
 
 ## Questions about a clip
 
