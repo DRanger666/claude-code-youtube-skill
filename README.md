@@ -6,9 +6,25 @@ usable captions, a speech-to-text model transcribes the sound; Gemini answers
 what captions cannot supply, such as a slide or a board. Both go through
 OpenRouter.
 
-It comes from [`codex-youtube-skill`](https://github.com/DRanger666/codex-youtube-skill),
-which began as a ChatGPT Work skill. The shared history is kept here, and much of
-what it built was later removed as more machinery than the job needed.
+It is the third of three projects, each built for where it runs.
+[`chatgpt-work-youtube-skill`](https://github.com/DRanger666/chatgpt-work-youtube-skill)
+brought YouTube work into ChatGPT Work: it ran in ChatGPT Work's virtual
+machine, installed a pinned YouTube MCP server there for captions, and kept its
+Gemini material in a Google Drive folder.
+[`codex-youtube-skill`](https://github.com/DRanger666/codex-youtube-skill) moved
+it to Codex on the user's own computer and dropped Google Drive, but kept most
+of the machinery the virtual machine had called for (the MCP server installed
+and registered on each machine, a material index and request log per video, a
+router between two Gemini keys) without asking whether a local computer needs
+it. This skill shares that history, kept in its git log, and asked that
+question: built for Claude Code on the user's computer, it keeps what that
+setting needs and removed the rest, over-engineering included, so that it
+stays maintainable. Captions come from its own script, everything it keeps is
+in one store on the computer's disk, and each kind of request has one route.
+The same computer also serves Claude on the web:
+[`claude-web-youtube-connector`](https://github.com/DRanger666/claude-web-youtube-connector)
+runs a server on it, reached from the internet through Tailscale Funnel, which
+uses this skill's scripts and store.
 
 ## Requirements
 
