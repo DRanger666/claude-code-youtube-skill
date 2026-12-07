@@ -25,8 +25,9 @@ YouTube session per video, however many requests follow.
 A download has no time limit while it is working: yt-dlp prints its progress
 (watch()), and it is stopped only when its count of downloaded bytes has not
 changed for STALL_SECONDS, or when one of its ffmpeg fix-ups, which download
-nothing, runs past FIXUP_SECONDS. A fixed limit (600 s until 2026-12-05)
-stopped a healthy download of a 2 h 21 min livestream recording; the folder's
+nothing, runs past FIXUP_SECONDS. A fixed limit cannot tell a slow download
+from a stuck one: 600 s stopped a healthy download of a 2 h 21 min livestream
+recording; the folder's
 size was not used as the signal because it stands still during a fix-up
 (experiments 2026-12-05-download-progress).
 

@@ -104,9 +104,8 @@ def media_folder(video):
 
 # Every answer for a video: Gemini's, the speech-to-text model's, and its
 # captions from YouTube (youtube_video.mjs writes those); the kind at the start of each name says which service made it
-# (STORE_README.md). Named gemini/ until 2026-12-05.
+# (STORE_README.md).
 MATERIAL = "material"
-OLD_MATERIAL = "gemini"
 
 
 def material_folder(video):
@@ -117,141 +116,12 @@ def material_folder(video):
 # user asked for, and whatever the user puts there for Claude to read. The
 # skill and the connector write there only when asked, and never delete
 # anything there. The web connector's file tools reach this folder and
-# nothing else in the store. Until 2026-12-07 it was a folder of its own,
-# ~/YouTube_from_Claude (owner, 2026-12-07: one application, one folder).
+# nothing else in the store.
 FILES = "files"
 
 
 def files_folder():
     return root() / FILES
-
-
-def old_files_folder():
-    """The old folder, ~/YouTube_from_Claude, found beside the store: that is
-    where it was for the default store, ~/YouTube_store, and a store made
-    elsewhere (as tests make theirs) never reaches into the home folder."""
-    return root().parent / "YouTube_from_Claude"
-
-
-# Taken around every append to a request log and around the rewrite of the
-# logs when old folders move, so an append never lands in a file being replaced.
-LOG_LOCK = ".log.lock"
-
-
-@contextlib.contextmanager
-def log_lock(folder):
-    """An exclusive lock on folder/LOG_LOCK. Not held(), which prepares the
-    store and so would move old folders, which takes this lock."""
-    folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / LOG_LOCK, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
-
-def move_old_material():
-    """Move each video's files from the folder's old name, gemini/, into
-    material/, and remove gemini/ once empty. Then the paths that named the
-    moved files, in their records and in the request logs, are rewritten to
-    material/, so every path points where the file now is. A folder with a
-    request still running is left for a later call; a file whose name is
-    already taken in material/ stays in gemini/, and so does its path."""
-    old_folders = [old for old in root().glob(f"video_data/{PREFIX}*/{OLD_MATERIAL}")
-                   if old.is_dir() and not any(old.glob("*.running"))]
-    if not old_folders:
-        return
-    with log_lock(root()):
-        moved, left = [], set()
-        for old in old_folders:
-            new = old.parent / MATERIAL
-            new.mkdir(exist_ok=True)
-            for entry in sorted(old.iterdir()):
-                if (new / entry.name).exists():
-                    left.add(str(entry))
-                    continue
-                try:
-                    entry.rename(new / entry.name)
-                except FileNotFoundError:  # moved by another process at the same moment
-                    continue
-                moved.append(new / entry.name)
-            try:
-                old.rmdir()
-            except OSError:
-                pass
-        if not moved:
-            return
-        # Every path under a moved-from folder, up to the end of its JSON
-        # string, now names material/; also an answer's NAME whose file was
-        # NAME.partial, or a failed request's, which has no file. Only a path
-        # to a file still in gemini/ stays.
-        folders = sorted({str(path.parent.parent / OLD_MATERIAL) for path in moved})
-        pattern = re.compile("(" + "|".join(re.escape(folder) for folder in folders) + ')/([^"]+)(?=")')
-
-        def new_path(match):
-            if match.group(0) in left:
-                return match.group(0)
-            return f"{match.group(1)[:-len(OLD_MATERIAL)]}{MATERIAL}/{match.group(2)}"
-
-        def rewrite(path):
-            text = path.read_text(encoding="utf-8")
-            changed = pattern.sub(new_path, text)
-            if changed != text:
-                write_atomic(path, changed)
-
-        for path in moved:
-            if path.name.endswith(RECORD):
-                rewrite(path)
-        for path in (requests_file(), speech_requests_file()):
-            if path.exists():
-                rewrite(path)
-
-
-def move_old_files():
-    """Move what is in ~/YouTube_from_Claude, the user's files folder until
-    2026-12-07, into the store's files/, and remove the old folder once
-    empty. Then the paths that named the moved files, in the answers' records
-    and in the request logs (an imported answer's source, a copy's output),
-    are rewritten to files/. An entry whose name is already taken in files/
-    stays where it is, and so do the paths into it."""
-    old = old_files_folder()
-    if not old.is_dir() or old.resolve() == files_folder().resolve():
-        return
-    with log_lock(root()):
-        new = files_folder()
-        new.mkdir(parents=True, exist_ok=True)
-        moved, left = False, set()
-        for entry in sorted(old.iterdir()):
-            if (new / entry.name).exists():
-                left.add(entry.name)
-                continue
-            try:
-                entry.rename(new / entry.name)
-            except FileNotFoundError:  # moved by another process at the same moment
-                continue
-            moved = True
-        try:
-            old.rmdir()
-        except OSError:
-            pass
-        if not moved:
-            return
-        pattern = re.compile(re.escape(str(old)) + '/([^"/]+)([^"]*)(?=")')
-
-        def new_path(match):
-            if match.group(1) in left:
-                return match.group(0)
-            return f"{new}/{match.group(1)}{match.group(2)}"
-
-        def rewrite(path):
-            text = path.read_text(encoding="utf-8")
-            changed = pattern.sub(new_path, text)
-            if changed != text:
-                write_atomic(path, changed)
-
-        for path in root().glob(f"video_data/{PREFIX}*/{MATERIAL}/*{RECORD}"):
-            rewrite(path)
-        for path in (requests_file(), speech_requests_file()):
-            if path.exists():
-                rewrite(path)
 
 
 def write_atomic(path, data):
@@ -299,8 +169,6 @@ def prepare():
         current = None
     if current != text:
         write_atomic(readme, text)
-    move_old_material()
-    move_old_files()
 
 
 def settings():

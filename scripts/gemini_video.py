@@ -602,15 +602,14 @@ def ask(args, record, name):
 
 def save_record(record, path):
     """Append the record as one line. A single write to a file opened for
-    appending lands whole, so requests running at once do not mix lines; the
-    log lock keeps it out of a rewrite of the log (store.move_old_material)."""
+    appending lands whole, so requests running at once do not mix lines."""
     line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
-    with store.log_lock(path.parent):
-        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(descriptor, line)
-        finally:
-            os.close(descriptor)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(descriptor, line)
+    finally:
+        os.close(descriptor)
 
 
 def attempt_line(number, attempt):
