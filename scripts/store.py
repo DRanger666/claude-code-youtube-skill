@@ -517,8 +517,96 @@ def answer_path(video, name):
     return path
 
 
-def read(video, name):
-    return answer_path(video, name).read_text(encoding="utf-8")
+def read(video, name, start=None, end=None):
+    """An answer, its record or its reply, whole; or, with start and/or end
+    (seconds in the video), only the part of a timed one in that span."""
+    text = answer_path(video, name).read_text(encoding="utf-8")
+    if start is None and end is None:
+        return text
+    return read_span(name, text, 0 if start is None else start, end)
+
+
+# A time as the answers write it: MM:SS, with milliseconds after a point;
+# minutes go past 59 in a video over an hour.
+STAMP = re.compile(r"(\d+):([0-5]\d)(?:\.(\d{1,3}))?")
+LINE_STAMP = re.compile(r"\[(\d+:[0-5]\d(?:\.\d{1,3})?)\]")
+
+
+def stamp_seconds(stamp):
+    match = STAMP.fullmatch(stamp)
+    if not match:
+        raise StoreError(f"Not a time: {stamp!r}")
+    minutes, secs, fraction = match.groups()
+    return int(minutes) * 60 + int(secs) + (int(fraction.ljust(3, "0")) / 1000 if fraction else 0)
+
+
+def overlaps(first, last, start, end):
+    """Whether [first, last) meets [start, end); end None runs to the video's end."""
+    return (end is None or first < end) and last > start
+
+
+def read_span(name, text, start, end):
+    """The part of a timed answer, or of its reply, that falls in [start, end):
+    the lines of a speech-to-text transcript or of kept captions, the segments of
+    a Gemini transcript, the words of a speech-to-text reply, the events of a
+    captions reply. Anything that meets the span is kept whole, except a reply's
+    segments, which keep their times and speaker but not their text (one segment
+    can run for an hour; the words in the span carry the text). Answers without
+    times (questions, stills) and records are refused."""
+    if start < 0 or (end is not None and end <= start):
+        raise StoreError("end must be after start, and start 0 or more")
+    if name.endswith(RECORD):
+        raise StoreError(f"{name} is a record, which has no times to read a span by; read it whole")
+    reply = name.endswith(REPLY)
+    base = name[:-len(REPLY)] if reply else name
+    kind = base.split("_", 1)[0]
+    span = {"start": start, "end": end}
+    to = "the end" if end is None else f"{end:g} s"
+    if reply and kind in ("speech", "captions"):
+        data = json.loads(text)
+        if kind == "speech":
+            words = [word for word in data.get("words", []) if overlaps(word["start"], word["end"], start, end)]
+            segments = [{key: segment[key] for key in ("id", "start", "end", "speaker") if key in segment}
+                        for segment in data.get("segments", []) if overlaps(segment["start"], segment["end"], start, end)]
+            part = {"span": span, "language": data.get("language"), "duration": data.get("duration"),
+                    "segments": segments, "words": words}
+        else:
+            events = [event for event in data.get("events", [])
+                      if overlaps(event.get("tStartMs", 0) / 1000,
+                                  (event.get("tStartMs", 0) + event.get("dDurationMs", 0)) / 1000, start, end)]
+            part = {"span": span, **{key: value for key, value in data.items() if key != "events"}, "events": events}
+        return json.dumps(part, ensure_ascii=False)
+    if kind in ("speech", "captions") and not reply:
+        lines = text.splitlines(keepends=True)
+        timed = [index for index, line in enumerate(lines) if LINE_STAMP.match(line)]
+        if not timed:
+            return text
+        # A line runs until the next one; the last until the end of the span
+        # the answer covers, which its name gives (speech_START-ENDs_ID.md).
+        covered = re.search(r"_\d+-(\d+)s_", base)
+        answer_end = int(covered.group(1)) if covered else float("inf")
+        header, entries = lines[:timed[0]], []
+        for position, index in enumerate(timed):
+            following = timed[position + 1] if position + 1 < len(timed) else len(lines)
+            first = stamp_seconds(LINE_STAMP.match(lines[index]).group(1))
+            last = (stamp_seconds(LINE_STAMP.match(lines[following]).group(1)) if following < len(lines)
+                    else max(answer_end, first + 0.001))
+            if overlaps(first, last, start, end):
+                entries.extend(lines[index:following])
+        note = (f"Only the lines from {start:g} s to {to}." if entries
+                else f"No lines from {start:g} s to {to}.")
+        return "".join(header) + note + "\n\n" + "".join(entries)
+    if kind == "transcript" and not reply:
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            raise StoreError(f"{name} is not whole JSON (it was cut off), so it cannot be read by span; read it whole")
+        segments = [segment for segment in data.get("segments", [])
+                    if overlaps(stamp_seconds(segment["start_timestamp"]), stamp_seconds(segment["end_timestamp"]),
+                                start, end)]
+        return json.dumps({"span": span, **{key: value for key, value in data.items() if key != "segments"},
+                           "segments": segments}, ensure_ascii=False)
+    raise StoreError(f"{name} has no times to read a span by; read it whole")
 
 
 def copy(video, name, destination, overwrite=False):
@@ -590,6 +678,9 @@ def main(arguments=None, current_prompt=None):
         if name in ("read", "copy", "delete-answer"):
             command.add_argument("name", help="the answer's name, as show gives it; for read and copy also "
                                               "NAME.record.json or NAME.reply.json")
+        if name == "read":
+            command.add_argument("--start", type=float, help="only the part from this second of the video (a timed answer or reply)")
+            command.add_argument("--end", type=float, help="only the part up to this second of the video")
         if name == "copy":
             command.add_argument("destination", help="the file to copy it to, outside the store")
             command.add_argument("--overwrite", action="store_true", help="replace the file if it exists")
@@ -606,7 +697,7 @@ def main(arguments=None, current_prompt=None):
         elif args.command == "show":
             print(show(video, current_prompt))
         elif args.command == "read":
-            print(read(video, args.name), end="")
+            print(read(video, args.name, args.start, args.end), end="")
         elif args.command == "copy":
             print(copy(video, args.name, args.destination, args.overwrite))
         elif args.command == "delete":

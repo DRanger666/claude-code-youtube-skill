@@ -324,6 +324,72 @@ class DeleteTests(StoreTest):
                 store.read("aaaaaaaaaaa", name)
 
 
+class SpanTests(StoreTest):
+    """read with start and/or end: only the part of a timed answer or reply in that span."""
+
+    def put(self, name, text):
+        folder = store.material_folder("aaaaaaaaaaa")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
+
+    def test_transcript_lines_that_meet_the_span_are_kept_with_the_header(self):
+        self.put("speech_0-3700s_A.md", "# Transcript\n\nNotes.\n\n[00:00.000] S0: one\n[00:50.000] S1: two\n"
+                                        "[01:10.500] S0: three\n[61:00.000] S1: four\n")
+        self.assertEqual(store.read("aaaaaaaaaaa", "speech_0-3700s_A.md", 55, 70),
+                         "# Transcript\n\nNotes.\n\nOnly the lines from 55 s to 70 s.\n\n[00:50.000] S1: two\n")
+        self.assertTrue(store.read("aaaaaaaaaaa", "speech_0-3700s_A.md", 3660).endswith("[61:00.000] S1: four\n"))
+        # The last line runs to the end the name gives, 3700 s, and no further.
+        self.assertTrue(store.read("aaaaaaaaaaa", "speech_0-3700s_A.md", 3699, 3750).endswith("[61:00.000] S1: four\n"))
+        self.assertIn("No lines from 3700 s to 3800 s.", store.read("aaaaaaaaaaa", "speech_0-3700s_A.md", 3700, 3800))
+
+    def test_captions_paragraphs_run_until_the_next_one(self):
+        self.put("captions_0-200s_A.md", "# Title\n\n[00:00](u&t=0s) first\n\n[01:03](u&t=63s) second\n")
+        self.assertEqual(store.read("aaaaaaaaaaa", "captions_0-200s_A.md", 60, 62),
+                         "# Title\n\nOnly the lines from 60 s to 62 s.\n\n[00:00](u&t=0s) first\n\n")
+
+    def test_a_speech_reply_keeps_the_words_in_the_span_and_its_segments_without_their_text(self):
+        reply = {"text": "all", "language": "bn", "duration": 100.0, "usage": {"seconds": 100},
+                 "segments": [{"id": 0, "start": 0.0, "end": 90.0, "text": "a long turn", "speaker": 0}],
+                 "words": [{"word": "a", "start": 1.0, "end": 1.5, "speaker": 0},
+                           {"word": "b", "start": 10.0, "end": 10.4, "speaker": 0}]}
+        self.put(f"speech_0-100s_A.md{store.REPLY}", json.dumps(reply))
+        part = json.loads(store.read("aaaaaaaaaaa", f"speech_0-100s_A.md{store.REPLY}", 9, 12))
+        self.assertEqual(part, {"span": {"start": 9, "end": 12}, "language": "bn", "duration": 100.0,
+                                "segments": [{"id": 0, "start": 0.0, "end": 90.0, "speaker": 0}],
+                                "words": [{"word": "b", "start": 10.0, "end": 10.4, "speaker": 0}]})
+
+    def test_a_captions_reply_keeps_the_events_that_meet_the_span(self):
+        reply = {"wireMagic": "pb3", "events": [{"tStartMs": 0, "dDurationMs": 5000, "segs": [{"utf8": "a"}]},
+                                               {"tStartMs": 60000, "dDurationMs": 4000, "segs": [{"utf8": "b"}]}]}
+        self.put(f"captions_0-100s_A.md{store.REPLY}", json.dumps(reply))
+        part = json.loads(store.read("aaaaaaaaaaa", f"captions_0-100s_A.md{store.REPLY}", 61, None))
+        self.assertEqual(part, {"span": {"start": 61, "end": None}, "wireMagic": "pb3",
+                                "events": [{"tStartMs": 60000, "dDurationMs": 4000, "segs": [{"utf8": "b"}]}]})
+
+    def test_a_gemini_transcript_keeps_its_segments_in_the_span(self):
+        answer = {"clip_start_timestamp": "00:00.000", "segments": [
+            {"start_timestamp": "00:01.000", "end_timestamp": "00:04.000", "text": "a"},
+            {"start_timestamp": "00:20.000", "end_timestamp": "00:24.500", "text": "b"}]}
+        self.put("transcript_0-60s_A.json", json.dumps(answer))
+        part = json.loads(store.read("aaaaaaaaaaa", "transcript_0-60s_A.json", 24, 30))
+        self.assertEqual([segment["text"] for segment in part["segments"]], ["b"])
+        self.assertEqual(part["clip_start_timestamp"], "00:00.000")
+        self.put("transcript_0-60s_B.json.partial", '{"segments": [{"start_timestamp": "00:01.0')
+        with self.assertRaisesRegex(store.StoreError, "not whole JSON .* read it whole$"):
+            store.read("aaaaaaaaaaa", "transcript_0-60s_B.json.partial", 0, 10)
+
+    def test_answers_without_times_records_and_bad_spans_are_refused(self):
+        self.put("question_0-60s_A.md", "An answer.")
+        self.put(f"question_0-60s_A.md{store.RECORD}", "{}")
+        with self.assertRaisesRegex(store.StoreError, "has no times to read a span by; read it whole$"):
+            store.read("aaaaaaaaaaa", "question_0-60s_A.md", 0, 10)
+        with self.assertRaisesRegex(store.StoreError, "is a record, which has no times"):
+            store.read("aaaaaaaaaaa", f"question_0-60s_A.md{store.RECORD}", 0, 10)
+        with self.assertRaisesRegex(store.StoreError, "^end must be after start"):
+            store.read("aaaaaaaaaaa", "question_0-60s_A.md", 9, 3)
+        self.assertEqual(store.read("aaaaaaaaaaa", "question_0-60s_A.md"), "An answer.")
+
+
 class CopyTests(StoreTest):
     def test_an_answer_is_copied_out_of_the_store_and_the_store_keeps_its_own(self):
         self.answer("aaaaaaaaaaa", "speech_0-60s_x.md", text="a transcript\n")

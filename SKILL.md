@@ -151,7 +151,7 @@ request (an ID goes after `--`, since one can start with `-`):
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" list
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" brief -- VIDEO_ID
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" show -- VIDEO_ID
-python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" read -- VIDEO_ID NAME
+python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" read [--start S] [--end S] -- VIDEO_ID NAME
 python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" copy -- VIDEO_ID NAME FILE
 ```
 
@@ -164,7 +164,12 @@ took, its finish reason, tokens and cost:
 speech-to-text model, `captions_0-ENDs_ID.md` from YouTube, with times in
 seconds. `read` takes such a NAME, or NAME.record.json for its record, or,
 for a transcript or kept captions, NAME.reply.json for the service's whole
-reply (every word's times, or the caption events). The store keeps one copy of each; when the user wants a copy of an
+reply (every word's times, or the caption events). With `--start` and/or
+`--end` (seconds in the video), `read` gives only the part of a timed answer
+in that span: a transcript's or captions' lines, a Gemini transcript's
+segments, a reply's words or caption events; questions, stills and records
+have no times and are read whole. Read a long transcript, and any reply, by
+span: a whole one can run past what a command's output shows. The store keeps one copy of each; when the user wants a copy of an
 answer, `copy` puts one in the file they name, by default in the store's
 `files/` folder (`~/YouTube_store/files/`, beside `video_data/`), or outside
 the store if they name a place there (with `--overwrite` to replace a file);
@@ -232,7 +237,10 @@ video. Read the header and pass on what it says:
   Bengali). The language it detected is in the header.
 
 The whole reply, with every word's start and end time, is kept beside the
-answer as `NAME.reply.json`, for finding the exact second a word was said.
+answer as `NAME.reply.json`, for finding the exact second a word was said. To
+find one, read the timed transcript (by span if long) and find the passage,
+which spelling or script differences cannot hide from you as they would from
+a text search; then read the reply's words for those few seconds only.
 Each request's record is `NAME.record.json`, and every request is one line in
 the store's `speech-requests.jsonl`. Errors are handled as for Gemini (below):
 an error ending in "[OpenRouter's details: ...]" says what OpenRouter said.

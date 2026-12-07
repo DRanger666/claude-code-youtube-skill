@@ -115,6 +115,7 @@ python3 store.py list                             every video: title, answers, m
 python3 store.py brief -- VIDEO_ID                one line: a video's answers by kind and span, media
 python3 store.py show -- VIDEO_ID                 one video's media and answers
 python3 store.py read -- VIDEO_ID NAME            an answer, its NAME.record.json, or its NAME.reply.json
+python3 store.py read --start S --end S -- VIDEO_ID NAME   only the part of a timed answer or reply in that span (seconds)
 python3 store.py copy -- VIDEO_ID NAME FILE       copy an answer to FILE, in files/ or outside the store
 python3 store.py delete -- VIDEO_ID               delete the video's media; answers stay
 python3 store.py delete --video-only -- VIDEO_ID  delete only the video stream, keep the audio
