@@ -1,6 +1,6 @@
 ---
 name: work-with-youtube
-description: Work with YouTube in Claude Code on the user's own Linux computer, using the video's captions first, saved Gemini material second, and new Gemini video requests only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
+description: Work with YouTube in Claude Code on the user's own Linux computer, using the video's captions first, saved answers second, and new requests (a speech-to-text transcript, or Gemini) only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
 compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send clips to Gemini through OpenRouter, read a key from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store. Everything it needs and writes is listed under Requirements in this file.
 ---
 
@@ -65,7 +65,7 @@ missing.
 For each video, use these in order and stop once the task is answered:
 
 1. The video's captions, in the language spoken in it.
-2. Saved Gemini material.
+2. Saved answers: Gemini's, and the speech-to-text transcripts.
 3. A new request, only for what is still missing: a transcript from the
    speech-to-text model (below), or Gemini for anything else.
 
@@ -139,7 +139,7 @@ permission, then ask them to exit and resume the session:
 sh "${CLAUDE_SKILL_DIR}/scripts/setup_youtube_mcp.sh"
 ```
 
-## Saved Gemini material: the store
+## Saved answers: the store
 
 Every answer is saved in the store, `~/YouTube_store` (or
 `$YOUTUBE_STORE`), with the video's kept media, one folder per video; its
