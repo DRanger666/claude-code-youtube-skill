@@ -6,8 +6,9 @@ usable captions, a speech-to-text model transcribes the sound; Gemini answers
 what captions cannot supply, such as a slide or a board. Both go through
 OpenRouter.
 
-It is a fork of [`codex-youtube-skill`](https://github.com/DRanger666/codex-youtube-skill);
-the two share their early git history.
+It comes from [`codex-youtube-skill`](https://github.com/DRanger666/codex-youtube-skill),
+which began as a ChatGPT Work skill. The shared history is kept here, and much of
+what it built was later removed as more machinery than the job needed.
 
 ## Requirements
 
