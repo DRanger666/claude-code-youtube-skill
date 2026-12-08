@@ -196,7 +196,7 @@ and age-restricted videos also ask for a sign-in, with their own reasons, and
 are not asked again. The 15 seconds are a guess, to be checked against the
 records.
 
-## Media: each video downloaded once, whole
+## Media: downloaded whole, never in sections
 
 `scripts/media.py` downloads a video the first time a request needs it: its
 video stream at 720p (the best below if it has no 720p), without sound, and its
@@ -213,8 +213,10 @@ at the keyframe before its time (up to 5 seconds earlier in a test), so its
 first frame is the wrong picture; getting the right one needed ffmpeg-specific
 handling, and a time past the end returned other seconds without an error. A
 second download path would need the same testing and upkeep as the first, or it
-would give wrong results unnoticed. One whole download is also one YouTube
-session per video, however many requests follow. The cost is the first
+would give wrong results unnoticed. A video whose first request is a question
+or stills takes one YouTube session, however many requests follow; one
+transcribed first takes a second when a question or stills first need the
+video. The cost is the first
 request's wait (148 seconds for a 78-minute video at 720p) and disk until the
 files are deleted (339 MB for that video). Evidence:
 `2026-11-21-stills-fetch` in the experiments.
