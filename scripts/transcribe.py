@@ -39,19 +39,15 @@ import secrets
 import signal
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it off
-import gemini_video  # noqa: E402  (the key, its fingerprint, OpenRouter's error details, the record log)
 import media  # noqa: E402
+import openrouter  # noqa: E402
 import store  # noqa: E402
 
 MODEL = "microsoft/mai-transcribe-2.5"
 ENDPOINT = "https://openrouter.ai/api/v1/audio/transcriptions"
-# Where OpenRouter's speech-to-text guide says the generation ID comes.
-GENERATION_HEADER = "X-Generation-Id"
 # Azure is the model's only endpoint; never another provider. Speaker labels
 # are Azure's option, passed by OpenRouter (experiments 2026-12-05-mai-transcribe).
 PROVIDER = {"only": ["azure"], "allow_fallbacks": False,
@@ -60,7 +56,6 @@ TIMEOUT_SECONDS = 1800
 RETRIES = 4
 FIRST_RETRY_SECONDS = 5
 MAX_RETRY_SECONDS = 60
-TRANSIENT_STATUSES = gemini_video.TRANSIENT_STATUSES
 # A segment longer than this is split into lines at sentence ends; one segment
 # of the debate ran 447 seconds.
 LONG_SEGMENT_SECONDS = 30
@@ -82,41 +77,22 @@ def build_request(clip, model=MODEL):
 
 def post(key, body):
     """Send one request and return (HTTP status, decoded JSON, generation ID).
-    OpenRouter's transcription reply has no id in its body; the generation ID,
-    which identifies the request on OpenRouter's side, comes only in the
-    X-Generation-Id header (None when there is none)."""
-    request = urllib.request.Request(
-        ENDPOINT,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            return response.status, json.load(response), response.headers.get(GENERATION_HEADER)
-    except urllib.error.HTTPError as error:
-        text = error.read().decode("utf-8", errors="replace")
-        generation = error.headers.get(GENERATION_HEADER) if error.headers else None
-        try:
-            return error.code, json.loads(text), generation
-        except json.JSONDecodeError:
-            return error.code, {"raw": text[:gemini_video.RAW_REPLY_CHARACTERS]}, generation
-    except (urllib.error.URLError, TimeoutError) as error:
-        reason = getattr(error, "reason", None) or error
-        return 0, {"error": {"message": f"{type(error).__name__}: {reason}"}}, None
+    The transcription reply has no id in its body; the generation ID, which
+    identifies the request on OpenRouter's side, comes only in a header (None
+    when there is none)."""
+    return openrouter.post(ENDPOINT, key, body, TIMEOUT_SECONDS)
 
 
 def failure(status, message, reply):
     """The error for a request that will not succeed if sent again unchanged."""
-    message += gemini_video.details(reply)
-    if status == 401:
-        return TranscribeError(f"OpenRouter rejected the key (401): {message}; "
-                               f"check {gemini_video.KEY_NAME} in {gemini_video.key_file()}")
-    if status == 402:
-        return TranscribeError(f"OpenRouter balance too low (402): {message}; top up the balance")
-    return TranscribeError(f"Transcription request failed ({status}): {message}")
+    return TranscribeError(openrouter.failure_text(status, message, reply, "Transcription request"))
 
 
-def call(key, body, attempts, send=None, sleep=time.sleep, now=time.time, log=gemini_video.log_to_stderr):
+def log_to_stderr(line):
+    print(line, file=sys.stderr, flush=True)
+
+
+def call(key, body, attempts, send=None, sleep=time.sleep, now=time.time, log=log_to_stderr):
     """Return the first reply with segments. When the service is overloaded or
     unreachable, waits longer each time and tries again. Appends each attempt
     to attempts, with OpenRouter's whole reply for one that failed."""
@@ -135,15 +111,15 @@ def call(key, body, attempts, send=None, sleep=time.sleep, now=time.time, log=ge
             attempts[-1]["error"] = message
         if status != 200:
             attempts[-1]["reply"] = payload
-        log(gemini_video.attempt_line(len(attempts), attempts[-1]))
+        log(openrouter.attempt_line(len(attempts), attempts[-1]))
         if status == 200:
             return payload
-        if status not in TRANSIENT_STATUSES:
+        if status not in openrouter.TRANSIENT_STATUSES:
             raise failure(status, message, payload)
         if retry < RETRIES:
             sleep(min(FIRST_RETRY_SECONDS * 2**retry, MAX_RETRY_SECONDS) + random.uniform(0, 1))
     raise TranscribeError(f"Transcription service overloaded or unreachable ({status}) after {RETRIES + 1} "
-                          f"attempts: {message}{gemini_video.details(payload)}; try again in a few minutes")
+                          f"attempts: {message}{openrouter.details(payload)}; try again in a few minutes")
 
 
 def shift_reply(reply, seconds):
@@ -244,16 +220,16 @@ def claim(args, record, name):
         store.write_json(folder / f"{name}.running", {
             "id": record["id"], "pid": os.getpid(), "key": key, "caller": args.caller,
             "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-    gemini_video.log_to_stderr(f"answer: {folder / name}")
+    log_to_stderr(f"answer: {folder / name}")
 
 
 def transcribe(args, record):
     """Cut the clip, send it, save the answer and the reply, and fill in the
     record; return the answer's name if the request got that far."""
-    key = gemini_video.load_key()
-    record["key"] = {"fingerprint": gemini_video.fingerprint(key)}
+    key = openrouter.load_key()
+    record["key"] = {"fingerprint": openrouter.fingerprint(key)}
     _, audio = media.fetch(args.video, record.setdefault("media", {}), need_video=False,
-                           allow_over_limit=args.allow_over_media_limit, log=gemini_video.log_to_stderr)
+                           allow_over_limit=args.allow_over_media_limit, log=log_to_stderr)
     length = media.duration(audio)
     start = args.start or 0
     end = args.end if args.end is not None else int(-(-length // 1))
@@ -277,7 +253,7 @@ def transcribe(args, record):
         text = readable(moved, args.video, start, end, record["model"])
         store.write_atomic(folder / name, text + "\n")
         record["answer"] = str(folder / name)
-        gemini_video.deliver(args, record, text, complete=True)
+        print(text)
     finally:
         record["name"] = name
     return name
@@ -317,7 +293,7 @@ def main():
     try:
         transcribe(args, record)
         record["outcome"] = "ok"
-    except (TranscribeError, store.StoreError, media.MediaError) as error:
+    except (TranscribeError, openrouter.OpenRouterError, store.StoreError, media.MediaError) as error:
         record["outcome"] = "failed"
         record["error"] = str(error)
     record["seconds"] = round(time.time() - started, 1)
@@ -327,8 +303,8 @@ def main():
         if record["attempts"]:
             store.write_json(folder / f"{name}{store.RECORD}", record)
         (folder / f"{name}.running").unlink(missing_ok=True)
-    gemini_video.save_record(record, store.speech_requests_file())
-    gemini_video.log_to_stderr(summary_line(record))
+    store.append_record(record, store.speech_requests_file())
+    log_to_stderr(summary_line(record))
     if "error" in record:
         sys.exit(record["error"])
 

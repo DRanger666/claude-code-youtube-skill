@@ -90,7 +90,8 @@ captions come from it alone, in Claude Code and in the web connector alike.
 
 ## Keys
 
-Gemini is reached through [OpenRouter](https://openrouter.ai), with one key in
+Gemini and the speech-to-text model are both reached through
+[OpenRouter](https://openrouter.ai), with one key in
 `~/.claude/secrets/openrouter.env`, mode `0600`:
 
 ```text

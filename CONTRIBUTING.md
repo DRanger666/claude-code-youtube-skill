@@ -6,12 +6,17 @@ removing code to guarding it.
 - `SKILL.md` is the workflow, `scripts/` is the behavior, `tests/` checks it.
 - Never commit keys, downloaded data, or generated responses.
 - The [web connector](https://github.com/DRanger666/claude-web-youtube-connector)
-  runs the installed `scripts/gemini_video.py` and imports
-  `scripts/youtube_video.mjs`, so their interfaces are shared with it: the
-  Gemini script's options, its stderr (attempt lines, a summary line starting
+  runs the installed `scripts/gemini_video.py`, `scripts/transcribe.py` and
+  `scripts/store.py`, and imports `scripts/youtube_video.mjs`, so their
+  interfaces are shared with it: the scripts' options, the request scripts'
+  stderr (`answer: PATH` first, attempt lines, a summary line starting
   `request `, the error last), and the functions `youtube_video.mjs` exports.
   Changing one means changing the connector too. Its startup check and
-  `npm test` run this script's option parsing, so a mismatch shows there.
+  `npm test` run these scripts' option parsing, so a mismatch shows there.
+- `scripts/openrouter.py` holds what every request to OpenRouter shares,
+  whichever model it goes to: the key, sending a request, reading OpenRouter's
+  errors. Anything about one model belongs in its own script; neither request
+  script imports the other.
 - A video ID is read from a link by `store.py`'s `video_id` and by
   `youtube_video.mjs`'s `videoId`, one for each language the scripts are
   written in. They follow the same rules and are tested against the same

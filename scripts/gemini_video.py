@@ -44,12 +44,11 @@ import secrets
 import signal
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it off
 import media  # noqa: E402
+import openrouter  # noqa: E402
 import store  # noqa: E402
 
 
@@ -74,19 +73,12 @@ ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 # transcript schema (experiments 2026-11-22-transcript-schema,
 # 2026-11-23-schema-thinking).
 PROVIDER = {"only": ["google-ai-studio"], "allow_fallbacks": False, "require_parameters": True}
-KEY_NAME = "OPENROUTER_API_KEY"
 TIMEOUT_SECONDS = 600
 # Overload spikes last minutes, so the waits are long: 5, 10, 20, 40 seconds,
 # plus jitter.
 RETRIES = 4
 FIRST_RETRY_SECONDS = 5
 MAX_RETRY_SECONDS = 60
-TRANSIENT_STATUSES = {0, 408, 429, 500, 502, 503, 504}
-# A reply that is not JSON is kept up to this many characters.
-RAW_REPLY_CHARACTERS = 20000
-# OpenRouter's error details go into the error message up to this many
-# characters; the record keeps them whole.
-DETAILS_IN_MESSAGE = 600
 
 TRANSCRIPT_PROMPT = (
     "TRANSCRIPT-ONLY MODE. Transcribe every audible human vocal passage containing "
@@ -204,33 +196,6 @@ class GeminiError(Exception):
     """A request that ended without a complete answer; the message says why."""
 
 
-def config_dir():
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser()
-
-
-def key_file():
-    return config_dir() / "secrets/openrouter.env"
-
-
-def load_key():
-    """The OpenRouter key, from the environment or the secrets file."""
-    if os.environ.get(KEY_NAME):
-        return os.environ[KEY_NAME]
-    path = key_file()
-    if not path.exists():
-        raise GeminiError(f"Missing OpenRouter key file: {path}")
-    for line in path.read_text(encoding="utf-8").splitlines():
-        name, _, value = line.partition("=")
-        if name.strip() == KEY_NAME and value.strip():
-            return value.strip()
-    raise GeminiError(f"Missing {KEY_NAME} in {path}")
-
-
-def fingerprint(value):
-    """A short hash that tells keys apart in records without revealing them."""
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:8]
-
-
 video_id = store.video_id
 
 
@@ -318,57 +283,20 @@ def build_request(parts, prompt, model=MODEL, thinking_level=None, max_output_to
 
 
 def post(key, body):
-    """Send one request and return (HTTP status, decoded JSON)."""
-    request = urllib.request.Request(
-        ENDPOINT,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            return response.status, json.load(response)
-    except urllib.error.HTTPError as error:
-        text = error.read().decode("utf-8", errors="replace")
-        try:
-            return error.code, json.loads(text)
-        except json.JSONDecodeError:
-            # Not JSON, such as a proxy's HTML page: keep it as it came.
-            return error.code, {"raw": text[:RAW_REPLY_CHARACTERS]}
-    except (urllib.error.URLError, TimeoutError) as error:
-        reason = getattr(error, "reason", None) or error
-        return 0, {"error": {"message": f"{type(error).__name__}: {reason}"}}
+    """Send one request and return (HTTP status, decoded JSON). The reply's
+    body carries its generation ID, so the header's is not needed."""
+    status, payload, _ = openrouter.post(ENDPOINT, key, body, TIMEOUT_SECONDS)
+    return status, payload
 
 
 def log_to_stderr(line):
     print(line, file=sys.stderr, flush=True)
 
 
-def details(reply):
-    """OpenRouter's details about an error, as one short text, or "". Its
-    error.metadata can name the provider that refused (provider_name) and,
-    for a moderation flag, the reasons and the flagged input; without them
-    the cause of a refusal cannot be told."""
-    error = reply.get("error") if isinstance(reply.get("error"), dict) else {}
-    found = {name: error[name] for name in ("code", "metadata") if name in error}
-    if "raw" in reply:
-        found["raw"] = reply["raw"]
-    if not found:
-        return ""
-    text = json.dumps(found, ensure_ascii=False)
-    if len(text) > DETAILS_IN_MESSAGE:
-        text = text[:DETAILS_IN_MESSAGE] + "… (whole in the record)"
-    return f" [OpenRouter's details: {text}]"
-
-
 def failure(status, message, reply):
-    """The error for a request that will not succeed if sent again unchanged."""
-    message += details(reply)
-    if status == 401:
-        return GeminiError(f"OpenRouter rejected the key (401): {message}; check {KEY_NAME} in {key_file()}")
-    if status == 402:
-        # Video is refused below $1.00 of balance, whatever the request costs.
-        return GeminiError(f"OpenRouter balance too low (402): {message}; top up the balance")
-    return GeminiError(f"Gemini request failed ({status}): {message}")
+    """The error for a request that will not succeed if sent again unchanged.
+    (A 402 comes for video below $1.00 of balance, whatever the request costs.)"""
+    return GeminiError(openrouter.failure_text(status, message, reply, "Gemini request"))
 
 
 def call_gemini(key, body, attempts, send=None, sleep=time.sleep, now=time.time, log=log_to_stderr):
@@ -389,16 +317,16 @@ def call_gemini(key, body, attempts, send=None, sleep=time.sleep, now=time.time,
             # The whole reply, since its details are often all there is to
             # tell why a request failed.
             attempts[-1]["reply"] = payload
-        log(attempt_line(len(attempts), attempts[-1]))
+        log(openrouter.attempt_line(len(attempts), attempts[-1]))
         if status == 200:
             return payload
-        if status not in TRANSIENT_STATUSES:
+        if status not in openrouter.TRANSIENT_STATUSES:
             raise failure(status, message, payload)
         if retry < RETRIES:
             sleep(min(FIRST_RETRY_SECONDS * 2**retry, MAX_RETRY_SECONDS) + random.uniform(0, 1))
     raise GeminiError(
         f"Gemini overloaded or unreachable ({status}) after {RETRIES + 1} attempts: "
-        f"{message}{details(payload)}; try again in a few minutes"
+        f"{message}{openrouter.details(payload)}; try again in a few minutes"
     )
 
 
@@ -540,7 +468,7 @@ def claim(args, record):
     finished = store.read_json(folder / f"{other}{store.RECORD}") or {}
     if finished.get("outcome") == "ok" and (folder / other).is_file():
         record["answer"] = str(folder / other)
-        deliver(args, record, (folder / other).read_text(encoding="utf-8").rstrip("\n"), complete=True)
+        print((folder / other).read_text(encoding="utf-8").rstrip("\n"))
         return None
     raise GeminiError(f"The same request, sent by another process ({other}), ended "
                       f"{finished.get('outcome', 'without a record')}"
@@ -548,16 +476,11 @@ def claim(args, record):
                       + "; change the request, or send it with --repeat")
 
 
-def deliver(args, record, text, complete):
-    """Print the answer; the store keeps it (a cut-off one as NAME.partial)."""
-    print(text)
-
-
 def ask(args, record, name):
     """Send the request, save the answer, and fill in the record; raise
     GeminiError if there is no complete answer."""
-    key = load_key()
-    record["key"] = {"fingerprint": fingerprint(key)}
+    key = openrouter.load_key()
+    record["key"] = {"fingerprint": openrouter.fingerprint(key)}
     video, audio = media.fetch(args.video, record.setdefault("media", {}), need_video=args.prompt is not None,
                                allow_over_limit=args.allow_over_media_limit, log=log_to_stderr)
     if args.stills is not None:
@@ -593,28 +516,11 @@ def ask(args, record, name):
     saved = store.material_folder(args.video) / (name if complete else f"{name}.partial")
     store.write_atomic(saved, text + "\n")
     record["answer"] = str(saved)
-    deliver(args, record, text, complete)
+    print(text)
     if not complete:
         advice = "; use a smaller clip or fewer stills, a lower thinking level or a higher output limit"
         raise GeminiError(f"Incomplete answer (finishReason {record['finish_reason']})"
                           + (advice if record["finish_reason"] == "MAX_TOKENS" else ""))
-
-
-def save_record(record, path):
-    """Append the record as one line. A single write to a file opened for
-    appending lands whole, so requests running at once do not mix lines."""
-    line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        os.write(descriptor, line)
-    finally:
-        os.close(descriptor)
-
-
-def attempt_line(number, attempt):
-    line = f"attempt {number}: {attempt['status']} in {attempt['seconds']:.1f}s"
-    return line + (f": {attempt['error'][:200]}" if "error" in attempt else "")
 
 
 def summary_line(record):
@@ -648,7 +554,7 @@ def main():
         else:
             ask(args, record, name)
             record["outcome"] = "ok"
-    except (GeminiError, store.StoreError) as error:
+    except (GeminiError, openrouter.OpenRouterError, store.StoreError) as error:
         record["outcome"] = "incomplete" if "finish_reason" in record else "failed"
         record["error"] = str(error)
     record["seconds"] = round(time.time() - started, 1)
@@ -660,7 +566,7 @@ def main():
         if record["attempts"]:
             store.write_json(folder / f"{name}{store.RECORD}", record)
         (folder / f"{name}.running").unlink(missing_ok=True)
-    save_record(record, store.requests_file())
+    store.append_record(record, store.requests_file())
     log_to_stderr(summary_line(record))
     if "error" in record:
         sys.exit(record["error"])

@@ -17,7 +17,7 @@ def setUpModule():
     # No test may reach OpenRouter: every request costs money.
     def refuse(*args, **kwargs):
         raise AssertionError("a test tried to open a URL")
-    patcher = mock.patch.object(gemini_video.urllib.request, "urlopen", refuse)
+    patcher = mock.patch.object(gemini_video.openrouter.urllib.request, "urlopen", refuse)
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)
 
@@ -133,55 +133,14 @@ class CallGeminiTests(unittest.TestCase):
 
 
 class PostTests(unittest.TestCase):
-    def post_raising(self, error):
-        def urlopen(*args, **kwargs):
-            raise error
-        with mock.patch.object(gemini_video.urllib.request, "urlopen", urlopen):
-            return gemini_video.post("the-key", {})
+    def test_a_request_goes_to_chat_completions_and_returns_status_and_reply(self):
+        with mock.patch.object(gemini_video.openrouter, "post", return_value=(200, {"id": "gen-1"}, "gen-1")) as sent:
+            self.assertEqual(gemini_video.post("the-key", {"model": "m"}), (200, {"id": "gen-1"}))
+        sent.assert_called_once_with(gemini_video.ENDPOINT, "the-key", {"model": "m"}, gemini_video.TIMEOUT_SECONDS)
 
-    def http_error(self, status, body):
-        import io
-        return gemini_video.urllib.error.HTTPError(gemini_video.ENDPOINT, status, "x", {}, io.BytesIO(body))
-
-    def test_an_error_reply_is_returned_whole(self):
-        body = {"error": {"message": "no", "code": 403, "metadata": {"provider_name": None}}, "user_id": "u"}
-        self.assertEqual(self.post_raising(self.http_error(403, json.dumps(body).encode())), (403, body))
-
-    def test_a_reply_that_is_not_json_is_kept_as_it_came(self):
-        status, reply = self.post_raising(self.http_error(502, b"<html>Bad gateway</html>"))
-        self.assertEqual((status, reply), (502, {"raw": "<html>Bad gateway</html>"}))
+    def test_a_reply_that_is_not_json_shows_in_the_error(self):
         self.assertIn("[OpenRouter's details: {\"raw\": \"<html>Bad gateway</html>\"}]",
-                      str(gemini_video.failure(502, "", reply)))
-
-    def test_a_network_failure_says_what_failed(self):
-        status, reply = self.post_raising(gemini_video.urllib.error.URLError("Name or service not known"))
-        self.assertEqual((status, reply), (0, {"error": {"message": "URLError: Name or service not known"}}))
-
-
-class LoadKeyTests(unittest.TestCase):
-    def load(self, environment):
-        with mock.patch.dict(os.environ, environment, clear=True):
-            return gemini_video.load_key()
-
-    def load_file(self, text):
-        with tempfile.TemporaryDirectory() as directory:
-            secrets = Path(directory) / "secrets"
-            secrets.mkdir()
-            (secrets / "openrouter.env").write_text(text, encoding="utf-8")
-            return self.load({"CLAUDE_CONFIG_DIR": directory})
-
-    def test_reads_the_key_from_the_secrets_file(self):
-        self.assertEqual(self.load_file("OTHER=x\nOPENROUTER_API_KEY= sk-or-test \n"), "sk-or-test")
-
-    def test_environment_overrides_the_file(self):
-        self.assertEqual(self.load({"OPENROUTER_API_KEY": "from-env", "CLAUDE_CONFIG_DIR": "/nowhere"}), "from-env")
-
-    def test_a_missing_file_or_key_is_reported(self):
-        with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(gemini_video.GeminiError, "^Missing OpenRouter key file: "):
-                self.load({"CLAUDE_CONFIG_DIR": directory})
-        with self.assertRaisesRegex(gemini_video.GeminiError, "^Missing OPENROUTER_API_KEY in "):
-            self.load_file("OPENROUTER_API_KEY=\n")
+                      str(gemini_video.failure(502, "", {"raw": "<html>Bad gateway</html>"})))
 
 
 class MainTests(unittest.TestCase):
@@ -208,7 +167,7 @@ class MainTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", arguments), \
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.directory),
                                              "YOUTUBE_STORE": str(self.directory / "store")}), \
-                mock.patch.object(gemini_video, "load_key", return_value="the-key"), \
+                mock.patch.object(gemini_video.openrouter, "load_key", return_value="the-key"), \
                 mock.patch.object(gemini_video.media, "fetch", side_effect=fetch), \
                 mock.patch.object(gemini_video.media, "cut_audio", **cut_audio), \
                 mock.patch.object(gemini_video.media, "cut_video", return_value=b"mp4 clip"), \
@@ -251,7 +210,7 @@ class MainTests(unittest.TestCase):
             "prompt_sha256": gemini_video.transcript_prompt_hash(), "answer": str(saved),
             "model": gemini_video.MODEL, "thinking_level": gemini_video.THINKING_LEVEL,
             "max_output_tokens": None, "caller": "claude-code", "note": None,
-            "key": {"fingerprint": gemini_video.fingerprint("the-key")},
+            "key": {"fingerprint": gemini_video.openrouter.fingerprint("the-key")},
             "media": {"downloaded": False, "files": {"video": "/kept/DStYkSO4Cc0/video.mp4",
                                                      "audio": "/kept/DStYkSO4Cc0/audio.webm"}},
             "clip": {"bytes": 8, "timestamps_from": "clip"},
@@ -297,7 +256,7 @@ class MainTests(unittest.TestCase):
             "import sys, time\n"
             f"sys.path.insert(0, {str(Path(gemini_video.__file__).parent)!r})\n"
             "import gemini_video\n"
-            "gemini_video.load_key = lambda: 'k'\n"
+            "gemini_video.openrouter.load_key = lambda: 'k'\n"
             "gemini_video.media.fetch = lambda video, record, **_: ('video.mp4', 'audio.webm')\n"
             "gemini_video.media.cut_audio = lambda source, start, end: b'clip'\n"
             "gemini_video.post = lambda key, body: (print('sent', flush=True), time.sleep(30))\n"

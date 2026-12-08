@@ -33,40 +33,10 @@ class RequestTests(unittest.TestCase):
 
 
 class PostTests(unittest.TestCase):
-    """post() against a stand-in for urllib's reply, with OpenRouter's header."""
-
-    def test_the_generation_id_comes_from_the_header_of_a_reply_and_of_a_refusal(self):
-        import email.message
-        import io
-        import urllib.error
-
-        headers = email.message.Message()
-        headers["x-generation-id"] = "gen-42"  # header names are case-insensitive
-
-        class Reply(io.BytesIO):
-            status = 200
-
-        reply_body = Reply(json.dumps({"text": "x", "segments": []}).encode())
-        reply_body.headers = headers
-        with mock.patch.object(transcribe.urllib.request, "urlopen", return_value=reply_body):
-            self.assertEqual(transcribe.post("key", {}), (200, {"text": "x", "segments": []}, "gen-42"))
-
-        refusal = urllib.error.HTTPError(transcribe.ENDPOINT, 403, "Forbidden", headers,
-                                         io.BytesIO(b'{"error": {"message": "no"}}'))
-        with mock.patch.object(transcribe.urllib.request, "urlopen", side_effect=refusal):
-            self.assertEqual(transcribe.post("key", {}), (403, {"error": {"message": "no"}}, "gen-42"))
-
-    def test_no_header_gives_no_generation_id(self):
-        import email.message
-        import io
-
-        class Reply(io.BytesIO):
-            status = 200
-
-        reply_body = Reply(b'{"segments": []}')
-        reply_body.headers = email.message.Message()
-        with mock.patch.object(transcribe.urllib.request, "urlopen", return_value=reply_body):
-            self.assertIsNone(transcribe.post("key", {})[2])
+    def test_a_request_goes_to_the_transcription_endpoint_and_keeps_the_generation_id(self):
+        with mock.patch.object(transcribe.openrouter, "post", return_value=(200, {"segments": []}, "gen-42")) as sent:
+            self.assertEqual(transcribe.post("key", {"model": "m"}), (200, {"segments": []}, "gen-42"))
+        sent.assert_called_once_with(transcribe.ENDPOINT, "key", {"model": "m"}, transcribe.TIMEOUT_SECONDS)
 
 
 class CallTests(unittest.TestCase):
@@ -186,12 +156,12 @@ class EndToEndTests(StoreTests):
                       [{"word": "জি।", "start": 0.5, "end": 2.0, "speaker": 0}])
         argv = ["transcribe.py", "--video-url", VIDEO, "--start", "600", "--end", "720"]
         with mock.patch.object(sys, "argv", argv), \
-                mock.patch.object(transcribe.gemini_video, "load_key", return_value="key"), \
+                mock.patch.object(transcribe.openrouter, "load_key", return_value="key"), \
                 mock.patch.object(transcribe.media, "fetch", return_value=(None, Path("audio.webm"))), \
                 mock.patch.object(transcribe.media, "duration", return_value=2732.0), \
                 mock.patch.object(transcribe.media, "cut_audio", return_value=b"mp3") as cut, \
                 mock.patch.object(transcribe, "post", return_value=(200, good, "gen-abc")), \
-                mock.patch.object(transcribe.gemini_video, "log_to_stderr"), \
+                mock.patch.object(transcribe, "log_to_stderr"), \
                 mock.patch("builtins.print"):
             transcribe.main()
         cut.assert_called_once_with(Path("audio.webm"), 600, 720)
@@ -212,15 +182,29 @@ class EndToEndTests(StoreTests):
     def test_without_an_end_the_clip_runs_to_the_end_of_the_audio(self):
         argv = ["transcribe.py", "--video-url", VIDEO]
         with mock.patch.object(sys, "argv", argv), \
-                mock.patch.object(transcribe.gemini_video, "load_key", return_value="key"), \
+                mock.patch.object(transcribe.openrouter, "load_key", return_value="key"), \
                 mock.patch.object(transcribe.media, "fetch", return_value=(None, Path("audio.webm"))), \
                 mock.patch.object(transcribe.media, "duration", return_value=2731.7), \
                 mock.patch.object(transcribe.media, "cut_audio", return_value=b"mp3") as cut, \
                 mock.patch.object(transcribe, "post", return_value=(200, reply([]), None)), \
-                mock.patch.object(transcribe.gemini_video, "log_to_stderr"), \
+                mock.patch.object(transcribe, "log_to_stderr"), \
                 mock.patch("builtins.print"):
             transcribe.main()
         cut.assert_called_once_with(Path("audio.webm"), 0, 2732)
+
+    def test_a_missing_key_ends_as_a_recorded_failure(self):
+        argv = ["transcribe.py", "--video-url", VIDEO, "--start", "0", "--end", "60"]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(store.root().parent / "config")}), \
+                mock.patch.object(transcribe.media, "fetch") as fetch, \
+                mock.patch.object(transcribe, "log_to_stderr"):
+            os.environ.pop("OPENROUTER_API_KEY", None)  # patch.dict puts it back
+            with self.assertRaises(SystemExit) as stopped:
+                transcribe.main()
+        self.assertRegex(str(stopped.exception.code), "^Missing OpenRouter key file: ")
+        fetch.assert_not_called()
+        logged = [json.loads(line) for line in store.speech_requests_file().read_text().splitlines()]
+        self.assertEqual((logged[0]["outcome"], logged[0]["error"]), ("failed", stopped.exception.code))
 
 
 if __name__ == "__main__":
