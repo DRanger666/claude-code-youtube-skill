@@ -50,6 +50,8 @@ import store  # noqa: E402
 
 MODEL = "microsoft/mai-transcribe-2.5"
 ENDPOINT = "https://openrouter.ai/api/v1/audio/transcriptions"
+# Where OpenRouter's speech-to-text guide says the generation ID comes.
+GENERATION_HEADER = "X-Generation-Id"
 # Azure is the model's only endpoint; never another provider. Speaker labels
 # are Azure's option, passed by OpenRouter (experiments 2026-12-05-mai-transcribe).
 PROVIDER = {"only": ["azure"], "allow_fallbacks": False,
@@ -79,7 +81,10 @@ def build_request(clip, model=MODEL):
 
 
 def post(key, body):
-    """Send one request and return (HTTP status, decoded JSON)."""
+    """Send one request and return (HTTP status, decoded JSON, generation ID).
+    OpenRouter's transcription reply has no id in its body; the generation ID,
+    which identifies the request on OpenRouter's side, comes only in the
+    X-Generation-Id header (None when there is none)."""
     request = urllib.request.Request(
         ENDPOINT,
         data=json.dumps(body).encode("utf-8"),
@@ -87,16 +92,17 @@ def post(key, body):
     )
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            return response.status, json.load(response)
+            return response.status, json.load(response), response.headers.get(GENERATION_HEADER)
     except urllib.error.HTTPError as error:
         text = error.read().decode("utf-8", errors="replace")
+        generation = error.headers.get(GENERATION_HEADER) if error.headers else None
         try:
-            return error.code, json.loads(text)
+            return error.code, json.loads(text), generation
         except json.JSONDecodeError:
-            return error.code, {"raw": text[:gemini_video.RAW_REPLY_CHARACTERS]}
+            return error.code, {"raw": text[:gemini_video.RAW_REPLY_CHARACTERS]}, generation
     except (urllib.error.URLError, TimeoutError) as error:
         reason = getattr(error, "reason", None) or error
-        return 0, {"error": {"message": f"{type(error).__name__}: {reason}"}}
+        return 0, {"error": {"message": f"{type(error).__name__}: {reason}"}}, None
 
 
 def failure(status, message, reply):
@@ -117,12 +123,14 @@ def call(key, body, attempts, send=None, sleep=time.sleep, now=time.time, log=ge
     send = send or post
     for retry in range(RETRIES + 1):
         started = now()
-        status, payload = send(key, body)
+        status, payload, generation = send(key, body)
         if status == 200 and not isinstance(payload.get("segments"), list):
             status = 502  # a reply without segments: the provider failed
         error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
         message = "" if status == 200 else str(error.get("message", "") or "no segments in the reply")
         attempts.append({"status": status, "seconds": round(now() - started, 1)})
+        if generation:
+            attempts[-1]["response_id"] = generation
         if message:
             attempts[-1]["error"] = message
         if status != 200:
@@ -258,6 +266,8 @@ def transcribe(args, record):
         clip = media.cut_audio(audio, start, end)
         record["clip"] = {"bytes": len(clip)}
         reply = call(key, build_request(clip, record["model"]), record["attempts"])
+        if "response_id" in record["attempts"][-1]:
+            record["response_id"] = record["attempts"][-1]["response_id"]
         record["usage"] = reply.get("usage", {})
         record["language"] = reply.get("language")
         record["speakers"] = len({segment.get("speaker") for segment in reply["segments"]} - {None})

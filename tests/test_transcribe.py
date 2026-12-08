@@ -32,11 +32,48 @@ class RequestTests(unittest.TestCase):
         self.assertTrue(body["provider"]["options"]["azure"]["diarization"]["enabled"])
 
 
+class PostTests(unittest.TestCase):
+    """post() against a stand-in for urllib's reply, with OpenRouter's header."""
+
+    def test_the_generation_id_comes_from_the_header_of_a_reply_and_of_a_refusal(self):
+        import email.message
+        import io
+        import urllib.error
+
+        headers = email.message.Message()
+        headers["x-generation-id"] = "gen-42"  # header names are case-insensitive
+
+        class Reply(io.BytesIO):
+            status = 200
+
+        reply_body = Reply(json.dumps({"text": "x", "segments": []}).encode())
+        reply_body.headers = headers
+        with mock.patch.object(transcribe.urllib.request, "urlopen", return_value=reply_body):
+            self.assertEqual(transcribe.post("key", {}), (200, {"text": "x", "segments": []}, "gen-42"))
+
+        refusal = urllib.error.HTTPError(transcribe.ENDPOINT, 403, "Forbidden", headers,
+                                         io.BytesIO(b'{"error": {"message": "no"}}'))
+        with mock.patch.object(transcribe.urllib.request, "urlopen", side_effect=refusal):
+            self.assertEqual(transcribe.post("key", {}), (403, {"error": {"message": "no"}}, "gen-42"))
+
+    def test_no_header_gives_no_generation_id(self):
+        import email.message
+        import io
+
+        class Reply(io.BytesIO):
+            status = 200
+
+        reply_body = Reply(b'{"segments": []}')
+        reply_body.headers = email.message.Message()
+        with mock.patch.object(transcribe.urllib.request, "urlopen", return_value=reply_body):
+            self.assertIsNone(transcribe.post("key", {})[2])
+
+
 class CallTests(unittest.TestCase):
     def call(self, *replies):
         replies = list(replies)
         attempts, lines = [], []
-        result = transcribe.call("key", {}, attempts, send=lambda key, body: replies.pop(0),
+        result = transcribe.call("key", {}, attempts, send=lambda key, body: (*replies.pop(0), None)[:3],
                                  sleep=lambda seconds: None, now=lambda: 0.0, log=lines.append)
         return result, attempts, lines
 
@@ -45,6 +82,12 @@ class CallTests(unittest.TestCase):
         result, attempts, _ = self.call((200, good))
         self.assertIs(result, good)
         self.assertEqual(attempts, [{"status": 200, "seconds": 0.0}])
+
+    def test_each_attempt_keeps_its_generation_id(self):
+        good = reply([{"start": 0, "end": 1, "text": "x", "speaker": 0}])
+        busy = {"error": {"message": "busy", "code": 503}}
+        _, attempts, _ = self.call((503, busy, "gen-1"), (200, good, "gen-2"))
+        self.assertEqual([attempt.get("response_id") for attempt in attempts], ["gen-1", "gen-2"])
 
     def test_an_overload_is_retried_and_its_reply_kept(self):
         busy = {"error": {"message": "busy", "code": 503}}
@@ -147,7 +190,7 @@ class EndToEndTests(StoreTests):
                 mock.patch.object(transcribe.media, "fetch", return_value=(None, Path("audio.webm"))), \
                 mock.patch.object(transcribe.media, "duration", return_value=2732.0), \
                 mock.patch.object(transcribe.media, "cut_audio", return_value=b"mp3") as cut, \
-                mock.patch.object(transcribe, "post", return_value=(200, good)), \
+                mock.patch.object(transcribe, "post", return_value=(200, good, "gen-abc")), \
                 mock.patch.object(transcribe.gemini_video, "log_to_stderr"), \
                 mock.patch("builtins.print"):
             transcribe.main()
@@ -161,6 +204,7 @@ class EndToEndTests(StoreTests):
         self.assertEqual(json.loads((folder / f"{answer}{store.REPLY}").read_text())["words"][0]["start"], 600.5)
         record = json.loads((folder / f"{answer}{store.RECORD}").read_text())
         self.assertEqual((record["outcome"], record["start"], record["end"], record["speakers"]), ("ok", 600, 720, 1))
+        self.assertEqual(record["response_id"], "gen-abc")
         logged = [json.loads(line) for line in store.speech_requests_file().read_text().splitlines()]
         self.assertEqual(logged[0]["id"], record["id"])
         self.assertFalse(store.requests_file().exists())
@@ -172,7 +216,7 @@ class EndToEndTests(StoreTests):
                 mock.patch.object(transcribe.media, "fetch", return_value=(None, Path("audio.webm"))), \
                 mock.patch.object(transcribe.media, "duration", return_value=2731.7), \
                 mock.patch.object(transcribe.media, "cut_audio", return_value=b"mp3") as cut, \
-                mock.patch.object(transcribe, "post", return_value=(200, reply([]))), \
+                mock.patch.object(transcribe, "post", return_value=(200, reply([]), None)), \
                 mock.patch.object(transcribe.gemini_video, "log_to_stderr"), \
                 mock.patch("builtins.print"):
             transcribe.main()
