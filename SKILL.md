@@ -199,7 +199,7 @@ $0.10 an hour of audio, a price Microsoft gives until the end of 2026. No
 length limit is known: a 2 h 21 min livestream (34 MB of audio, mostly silent)
 went through in one request in 46 seconds for $0.24. If a long video is
 refused, send it in parts with `--start` and `--end`. The first request on a
-video downloads only its audio track, about 1 MB a minute, never the video.
+video downloads its audio track once, about 1 MB a minute.
 
 The answer is saved in the store as `speech_START-ENDs_ID.md`, named on the
 first stderr line, and printed: a short header,
@@ -326,13 +326,11 @@ answers differ, and that a Gemini transcript is unverified. If one spot
 matters, you can offer it for the user to check ("at 0:42 it is X or Y; listen
 if you want to be sure") and carry on either way.
 
-The first question or stills request on a video downloads the whole video once
-and keeps it in the store, so it can take minutes (about 2.5 for a 78-minute
-video, 1.3 for a 34-minute one); later requests on that video start at once. Run
-a first request on a long video in the background. A transcript, from either
-route, downloads and needs only the audio track (about 1 MB a minute), so a
-video whose video stream was deleted can still be transcribed; a later question
-on a video kept as audio only downloads the video then.
+A question or stills need the whole video, downloaded once and kept in the
+store the first time it is needed, which can take minutes (about 2.5 for a
+78-minute video, 1.3 for a 34-minute one); later requests start at once. Run
+such a first request on a long video in the background. A transcript, from
+either route, needs the audio track, downloaded once (about 1 MB a minute).
 
 Kept media use disk until deleted: from 2.4 to 8.6 MB a minute of video so far.
 Before a download, its size is checked against the two disk limits
