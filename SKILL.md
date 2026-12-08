@@ -31,8 +31,8 @@ holds for it. Change this list whenever the skill's needs change.
   calls; OpenRouter, for Gemini and for the speech-to-text model.
 - **Keys and accounts:** an OpenRouter key in
   `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/openrouter.env` (mode `0600`),
-  or `OPENROUTER_API_KEY` in the environment. Every Gemini request is paid, and
-  OpenRouter refuses video while the balance is below $1.00. Only for the
+  or `OPENROUTER_API_KEY` in the environment. Every request to OpenRouter is
+  paid, Gemini's and the speech-to-text model's, and OpenRouter refuses video while the balance is below $1.00. Only for the
   optional MCP server: a YouTube Data API key, `YOUTUBE_API_KEY`, in the
   `youtube` server's `env` in `~/.claude.json`.
 - **What it writes:**

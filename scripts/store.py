@@ -455,7 +455,7 @@ def show(video, current_prompt=None):
 def brief(video):
     """What the store has for video, in one line: each answer's kind and span,
     with its state when it is not ok, and the kept media. It is the first look
-    at a video, before any Gemini request, so it stays short; show gives each
+    at a video, before any paid request, so it stays short; show gives each
     answer's details."""
     if not folder(video).is_dir():
         return f"Nothing saved: {not_stored(video)}."
@@ -635,7 +635,7 @@ def delete_media(video, video_only=False):
     stored(video)
     with media_lock():
         if running(video):
-            raise StoreError(f"A Gemini request on {video} is running; delete its media after it ends")
+            raise StoreError(f"A request on {video} is running; delete its media after it ends")
         files = media_files(video)
         targets = [name for name in files if name.startswith("video.")] if video_only else list(files)
         if not targets:
