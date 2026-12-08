@@ -19,8 +19,8 @@ Why whole files and not sections of the video: a section downloaded from
 YouTube starts at the keyframe before its time, so its first frame is the wrong
 picture, and getting the right one took ffmpeg-specific handling; a second
 download path would need the same testing and upkeep as the first
-(experiments 2026-11-21-stills-fetch). One download per video also means one
-YouTube session per video, however many requests follow.
+(experiments 2026-11-21-stills-fetch). What a request needs is downloaded
+once and kept, so later requests on the video ask YouTube for nothing.
 
 A download has no time limit while it is working: yt-dlp prints its progress
 (watch()), and it is stopped only when its count of downloaded bytes has not

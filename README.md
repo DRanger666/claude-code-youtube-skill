@@ -214,9 +214,9 @@ first frame is the wrong picture; getting the right one needed ffmpeg-specific
 handling, and a time past the end returned other seconds without an error. A
 second download path would need the same testing and upkeep as the first, or it
 would give wrong results unnoticed. A video whose first request is a question
-or stills takes one YouTube session, however many requests follow; one
-transcribed first takes a second when a question or stills first need the
-video. The cost is the first
+or stills is downloaded from YouTube once, however many requests follow; one
+transcribed first is downloaded a second time when a question or stills first
+need the video. The cost is the first
 request's wait (148 seconds for a 78-minute video at 720p) and disk until the
 files are deleted (339 MB for that video). Evidence:
 `2026-11-21-stills-fetch` in the experiments.
