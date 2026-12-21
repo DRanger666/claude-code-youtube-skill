@@ -6,13 +6,11 @@ each video once). A question (--prompt) sends the clip as a 360p MP4 with its
 sound, so Gemini sees and hears it; its [MM:SS] times are moved to the video's.
 A question with --stills sends the frames at those times instead, at the kept
 resolution, each labelled with its time, for anything that needs careful
-looking, such as text. A transcript (--transcript) needs only the sound: the
-clip is cut from the kept audio track and sent as audio, and the answer's
-timestamps are moved from the clip's start to the video's.
+looking, such as text.
 
 Requests go to OpenRouter's Chat Completions with one key, OPENROUTER_API_KEY,
-pinned to Google AI Studio's standard endpoint: never Vertex (whose transcript
-times drifted in tests), never another provider. When the model is overloaded
+pinned to Google AI Studio's standard endpoint: never Vertex (whose times
+drifted in tests), never another provider. When the model is overloaded
 or unreachable, it waits and retries.
 
 Every answer is saved in the store (store.py), in the video's material/ folder,
@@ -27,8 +25,8 @@ answer, unless --repeat asks for a second, independent answer.
 Every request is also recorded as one JSON line in the store's
 gemini-requests.jsonl: the clip, the settings, the key's fingerprint (never
 its value), each attempt, Gemini's finish reason, OpenRouter's token counts
-and cost as returned, the thought summary, a hash of the prompt (and schema)
-sent, and where the answer went. stderr gets a line per attempt as it happens
+and cost as returned, the thought summary, a hash of the prompt sent, and
+where the answer went. stderr gets a line per attempt as it happens
 and a summary at the end; both are made from the record, and the summary
 carries its id.
 """
@@ -59,7 +57,7 @@ MODEL = "google/gemini-4-hydrogen"
 THINKING_LEVEL = "medium"
 # Stills have their own default: reading an image leans on vision and on
 # `detail`, and higher levels cost 3-4 times as much without reading better
-# (experiments 2026-11-21-content-types). Transcripts and clips keep medium.
+# (experiments 2026-11-21-content-types). Clips keep medium.
 STILLS_THINKING_LEVEL = "low"
 # `high` by default; `low` saved only 2-8% a request and lost about two pixels
 # of margin; `original` is not offered: twice the image tokens, no reliable gain.
@@ -69,9 +67,9 @@ DETAILS = ("high", "low")
 THINKING_LEVELS = ("low", "medium", "high", "xhigh")
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 # Google AI Studio's standard endpoint or nothing: no fallback to Vertex or any
-# other provider, and no endpoint that would ignore a parameter, such as the
-# transcript schema (experiments 2026-11-22-transcript-schema,
-# 2026-11-23-schema-thinking).
+# other provider, whose times fell up to 16 seconds behind in transcripts
+# (experiments 2026-11-22-transcript-schema, 2026-11-23-schema-thinking), and
+# no endpoint that would ignore a parameter.
 PROVIDER = {"only": ["google-ai-studio"], "allow_fallbacks": False, "require_parameters": True}
 TIMEOUT_SECONDS = 600
 # Overload spikes last minutes, so the waits are long: 5, 10, 20, 40 seconds,
@@ -80,40 +78,6 @@ RETRIES = 4
 FIRST_RETRY_SECONDS = 5
 MAX_RETRY_SECONDS = 60
 
-TRANSCRIPT_PROMPT = (
-    "TRANSCRIPT-ONLY MODE. Transcribe every audible human vocal passage containing "
-    "linguistic content in the supplied audio. Preserve the words and repetitions "
-    "as heard; do not summarize, paraphrase, translate, romanize, interpret, or "
-    "correct them. Use the original language and its native script. Separate sung "
-    "from spoken passages. Do not describe visuals, music, mood, story, themes, "
-    "people, or actions. Do not add commentary. Every timestamp must be a string in "
-    "fixed MM:SS.mmm format measured from the beginning of the supplied audio; for example, "
-    "5 minutes 26.5 seconds must be written as 05:26.500, never as 526.5 or as "
-    "elapsed seconds. The minute component must have at least two digits and may "
-    "exceed 99 for long audio. Cover the complete supplied audio. "
-    # The nudge and the marking below replaced "Mark unclear words as uncertain
-    # rather than inventing them; use [inaudible] only when no reliable wording
-    # can be recovered.", whose schema had only an undefined per-segment
-    # "audibility". With them, at thinking medium, every debate run marked doubt
-    # where Gemini on the web marked [unclear], and clear speech stayed unmarked
-    # (experiments 2026-11-25-transcript-marking, version v3).
-    "YouTube audio varies widely: lectures, interviews, debates, live streams, phone and video-call "
-    "recordings, songs. Some of it is harder than it first sounds: people talking over each other, "
-    "several speakers, unfamiliar accents or dialects, mixed languages, poor microphones, dropped "
-    "connections, music or noise under the speech. Whenever you notice even a hint of any of these, "
-    "reason more carefully about that stretch before you write it. "
-    "Mark doubt inside the text, word by word, by the quality of the sound itself. Where a word's sound "
-    "is faint, masked by noise or another voice, distorted, or cut off by the recording or the "
-    "connection, write your best reading in braces with a question mark, like {word?}. Where the sound "
-    "is too poor to suggest any word, write [unclear]. Where several people speak at once and no single "
-    "voice can be followed, write [crosstalk]; where one voice can still be followed, transcribe it and "
-    "mark only what cannot. Unmarked words mean their sound was clear. "
-    "Return only the specified JSON structure."
-)
-# Named in each transcript's record, beside a hash of the prompt and schema,
-# so a later session can tell a transcript made with an older prompt. Raise
-# it with any change to the prompt or the schema.
-TRANSCRIPT_PROMPT_VERSION = "v3"
 # How often a request waiting for an identical one checks whether it ended.
 WAIT_SECONDS = 5
 
@@ -128,70 +92,6 @@ CLIP_TIME = re.compile(r"\[(\d{1,3}):([0-5]\d)(\.\d+)?\]")
 STILLS_NOTE = ("Each image above is a still from the video, labelled with its time in the video. "
                "Write ? for any character you cannot read.")
 
-TIMESTAMP_SCHEMA = {
-    "type": "string",
-    "pattern": r"^[0-9]{2,}:[0-5][0-9]\.[0-9]{3}$",
-}
-
-TRANSCRIPT_RESPONSE_SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "clip_start_timestamp": TIMESTAMP_SCHEMA,
-        "clip_end_timestamp": TIMESTAMP_SCHEMA,
-        "segments": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
-                    "start_timestamp": TIMESTAMP_SCHEMA,
-                    "end_timestamp": TIMESTAMP_SCHEMA,
-                    "vocal_type": {
-                        "type": "string",
-                        "enum": ["sung", "spoken", "spoken_over_music", "other"],
-                    },
-                    # A free string came back as ben, bn, bne (another language), eng, en or
-                    # English across requests; with this, bn or en every time (checked 2026-11-23).
-                    "language": {
-                        "type": "string",
-                        "pattern": "^[a-z]{2}$",
-                        "description": "The ISO 639-1 two-letter code of the segment's language, such as bn or en",
-                    },
-                    "text": {
-                        "type": "string",
-                        "description": (
-                            "The words as heard, in the original language and script. Doubt is marked inside "
-                            "the text by the quality of the sound: {word?} where the word's sound is faint, "
-                            "masked, distorted or cut off, [unclear] where the sound suggests no word, "
-                            "[crosstalk] where overlapping voices cannot be followed. Unmarked words were clear."
-                        ),
-                    },
-                },
-                "required": [
-                    "start_timestamp",
-                    "end_timestamp",
-                    "vocal_type",
-                    "language",
-                    "text",
-                ],
-            },
-        },
-        "completed_through_timestamp": TIMESTAMP_SCHEMA,
-        "transcription_complete": {"type": "boolean"},
-        "truncation_detected": {"type": "boolean"},
-    },
-    "required": [
-        "clip_start_timestamp",
-        "clip_end_timestamp",
-        "segments",
-        "completed_through_timestamp",
-        "transcription_complete",
-        "truncation_detected",
-    ],
-}
-
-
 class GeminiError(Exception):
     """A request that ended without a complete answer; the message says why."""
 
@@ -199,34 +99,12 @@ class GeminiError(Exception):
 video_id = store.video_id
 
 
-def text_hash(prompt, schema=None):
-    """A hash of the exact prompt sent, and the schema if any, so records can
-    show whether two answers were asked the same way."""
-    content = json.dumps({"prompt": prompt, "schema": schema}, ensure_ascii=False, sort_keys=True)
+def text_hash(prompt):
+    """A hash of the exact prompt sent, so records can show whether two answers
+    were asked the same way. The empty schema is part of the hashed form of
+    every record in the store, so it stays."""
+    content = json.dumps({"prompt": prompt, "schema": None}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
-
-
-def transcript_prompt_hash():
-    return text_hash(TRANSCRIPT_PROMPT, TRANSCRIPT_RESPONSE_SCHEMA)
-
-
-def shift_timestamps(text, seconds):
-    """Move a transcript's timestamps by seconds, from the clip's start to the
-    video's; None if the answer is not the expected JSON."""
-    def shift(stamp):
-        minutes, rest = stamp.split(":")
-        milliseconds = round((int(minutes) * 60 + float(rest) + seconds) * 1000)
-        return f"{milliseconds // 60000:02d}:{milliseconds % 60000 // 1000:02d}.{milliseconds % 1000:03d}"
-    try:
-        transcript = json.loads(text)
-        for field in ("clip_start_timestamp", "clip_end_timestamp", "completed_through_timestamp"):
-            transcript[field] = shift(transcript[field])
-        for segment in transcript["segments"]:
-            segment["start_timestamp"] = shift(segment["start_timestamp"])
-            segment["end_timestamp"] = shift(segment["end_timestamp"])
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return None
-    return json.dumps(transcript, ensure_ascii=False, indent=2)
 
 
 def shift_clip_times(text, seconds):
@@ -241,10 +119,6 @@ def shift_clip_times(text, seconds):
 def video_part(clip):
     """An MP4 clip with its sound; Gemini hears the sound track too."""
     return {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + base64.b64encode(clip).decode("ascii")}}
-
-
-def audio_part(clip):
-    return {"type": "input_audio", "input_audio": {"data": base64.b64encode(clip).decode("ascii"), "format": "mp3"}}
 
 
 def clock(seconds):
@@ -266,18 +140,12 @@ def still_parts(mime, stills, detail):
 
 
 def build_request(parts, prompt, model=MODEL, thinking_level=None, max_output_tokens=None):
-    """The Chat Completions body: the media parts first, then the prompt. A
-    transcript's schema goes as a strict response_format, which OpenRouter
-    passes to Gemini (experiments 2026-11-22-transcript-schema)."""
+    """The Chat Completions body: the media parts first, then the prompt."""
     body = {"model": model, "provider": PROVIDER}
     if thinking_level:
         body["reasoning"] = {"effort": thinking_level}
     if max_output_tokens:
         body["max_tokens"] = max_output_tokens
-    if prompt is None:
-        prompt = TRANSCRIPT_PROMPT
-        body["response_format"] = {"type": "json_schema", "json_schema": {
-            "name": "transcript", "strict": True, "schema": TRANSCRIPT_RESPONSE_SCHEMA}}
     body["messages"] = [{"role": "user", "content": [*parts, {"type": "text", "text": prompt}]}]
     return body
 
@@ -296,7 +164,13 @@ def log_to_stderr(line):
 def failure(status, message, reply):
     """The error for a request that will not succeed if sent again unchanged.
     (A 402 comes for video below $1.00 of balance, whatever the request costs.)"""
-    return GeminiError(openrouter.failure_text(status, message, reply, "Gemini request"))
+    text = openrouter.failure_text(status, message, reply, "Gemini request")
+    if status == 403 and "terms of service" in message.lower():
+        # Seen for every request once OpenRouter stopped serving Google's
+        # models to an account; no other prompt, clip or setting helps.
+        text += (". OpenRouter answers this when it refuses Google's models to the account: every Gemini request "
+                 "then fails the same way, so send no more and tell the user")
+    return GeminiError(text)
 
 
 def call_gemini(key, body, attempts, send=None, sleep=time.sleep, now=time.time, log=log_to_stderr):
@@ -360,13 +234,11 @@ def still_times(text):
 def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--video-url", required=True)
-    parser.add_argument("--start", type=int, help="seconds; for a clip (--transcript, or --prompt without --stills)")
+    parser.add_argument("--start", type=int, help="seconds; for a clip (without --stills)")
     parser.add_argument("--end", type=int, help="seconds")
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--transcript", action="store_true")
-    mode.add_argument("--prompt")
+    parser.add_argument("--prompt", required=True, help="what to ask about the clip or the stills")
     parser.add_argument("--stills", type=still_times,
-                        help="with --prompt: send the frames at these times (comma-separated seconds) instead of a clip")
+                        help="send the frames at these times (comma-separated seconds) instead of a clip")
     parser.add_argument("--detail", choices=DETAILS, help="with --stills: how closely Gemini looks; default high")
     parser.add_argument("--model", default=MODEL, help="an OpenRouter model ID")
     parser.add_argument("--thinking-level", choices=THINKING_LEVELS,
@@ -381,8 +253,6 @@ def parse_arguments():
                         help="send even if an identical request is running, for a second, independent answer")
     args = parser.parse_args()
     if args.stills is not None:
-        if args.prompt is None:
-            parser.error("--stills needs --prompt")
         if args.start is not None or args.end is not None:
             parser.error("--stills takes its times instead of --start and --end")
         args.detail = args.detail or DETAILS[0]
@@ -408,8 +278,8 @@ def new_record(args):
     if args.stills is not None:
         where = {"mode": "stills", "stills": {"asked": args.stills, "detail": args.detail}}
     else:
-        where = {"start": args.start, "end": args.end, "mode": "transcript" if args.prompt is None else "prompt"}
-    record = {
+        where = {"start": args.start, "end": args.end, "mode": "prompt"}
+    return {
         "id": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(2),
         "video": media.watch_url(args.video),
         **where,
@@ -421,9 +291,6 @@ def new_record(args):
         "note": args.note,
         "attempts": [],
     }
-    if args.prompt is None:
-        record["prompt_version"] = TRANSCRIPT_PROMPT_VERSION
-    return record
 
 
 def answer_name(args, record):
@@ -432,8 +299,7 @@ def answer_name(args, record):
         times = sorted(set(args.stills))
         span = f"{times[0]:g}s" if len(times) == 1 else f"{times[0]:g}-{times[-1]:g}s"
         return f"stills_{span}_{record['id']}.md"
-    kind, suffix = ("transcript", "json") if args.prompt is None else ("question", "md")
-    return f"{kind}_{args.start}-{args.end}s_{record['id']}.{suffix}"
+    return f"question_{args.start}-{args.end}s_{record['id']}.md"
 
 
 def request_key(args):
@@ -481,7 +347,7 @@ def ask(args, record, name):
     GeminiError if there is no complete answer."""
     key = openrouter.load_key()
     record["key"] = {"fingerprint": openrouter.fingerprint(key)}
-    video, audio = media.fetch(args.video, record.setdefault("media", {}), need_video=args.prompt is not None,
+    video, audio = media.fetch(args.video, record.setdefault("media", {}),
                                allow_over_limit=args.allow_over_media_limit, log=log_to_stderr)
     if args.stills is not None:
         # The labels give each still's time in the video, so the answer's
@@ -491,25 +357,15 @@ def ask(args, record, name):
                                 bytes=sum(len(image) for _, image in stills))
         parts = still_parts(mime, stills, args.detail)
         question = f"{args.prompt}\n\n{STILLS_NOTE}"
-    elif args.prompt is None:
-        clip = media.cut_audio(audio, args.start, args.end)
-        parts, question = [audio_part(clip)], None
-        record["clip"] = {"bytes": len(clip)}
     else:
         clip = media.cut_video(video, audio, args.start, args.end)
         parts, question = [video_part(clip)], f"{args.prompt}\n\n{TIMES_NOTE}"
         record["clip"] = {"bytes": len(clip)}
     body = build_request(parts, question, args.model, args.thinking_level, args.max_output_tokens)
-    record["prompt_sha256"] = transcript_prompt_hash() if question is None else text_hash(question)
+    record["prompt_sha256"] = text_hash(question)
     response = call_gemini(key, body, record["attempts"])
     text = record_response(record, response)
-    if args.prompt is None:
-        # Gemini heard only the clip; an answer that is not the expected JSON,
-        # such as a cut-off one, keeps the clip's timestamps, and says so here.
-        shifted = shift_timestamps(text, args.start)
-        record["clip"]["timestamps_from"] = "video" if shifted else "clip"
-        text = shifted or text
-    elif args.stills is None:
+    if args.stills is None:
         text, record["clip"]["times_moved"] = shift_clip_times(text, args.start)
     complete = record["finish_reason"] == "STOP"
     # An incomplete answer is kept, but never under a reusable name.

@@ -1,7 +1,7 @@
 ---
 name: work-with-youtube
-description: Work with YouTube in Claude Code on the user's own Linux computer, using the video's captions first, saved answers second, and new requests (a speech-to-text transcript, or Gemini) only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
-compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send clips to Gemini through OpenRouter, read a key from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store. Everything it needs and writes is listed under Requirements in this file.
+description: Work with YouTube videos, using the video's captions first, saved answers second, and new requests (a speech-to-text transcript, or Gemini) only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
+compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send sound, clips and stills to models through OpenRouter, read a key from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store. Everything it needs and writes is listed under Requirements in this file.
 ---
 
 # Work with YouTube
@@ -64,10 +64,18 @@ missing.
 
 For each video, use these in order and stop once the task is answered:
 
-1. The video's captions, in the language spoken in it.
-2. Saved answers: Gemini's, and the speech-to-text transcripts.
-3. A new request, only for what is still missing: a transcript from the
-   speech-to-text model (below), or Gemini for anything else.
+1. The video's captions, in the language spoken in it: usually enough for
+   what was said.
+2. Saved answers: the speech-to-text transcripts, and Gemini's.
+3. Something new, only for what is still missing:
+   - **Speech:** a transcript from the speech-to-text model, when the video has
+     no usable captions, or when it matters who said what, which captions do
+     not tell.
+   - **Anything visible** (a slide, a board, on-screen text, what happens on
+     screen): look yourself, if you have a browser tool such as Claude in
+     Chrome: open the video at that moment, pause it and take a screenshot. It
+     costs nothing. Otherwise ask Gemini: about stills for what needs careful
+     looking, about a clip for motion.
 
 ## A video's details and captions
 
@@ -144,7 +152,7 @@ sh "${CLAUDE_SKILL_DIR}/scripts/setup_youtube_mcp.sh"
 Every answer is saved in the store, `~/YouTube_store` (or
 `$YOUTUBE_STORE`), with the video's kept media, one folder per video; its
 `README.md` describes the layout. `brief`, run when the video first came up,
-says whether anything saved may cover the need; look closer before any Gemini
+says whether anything saved may cover the need; look closer before any paid
 request (an ID goes after `--`, since one can start with `-`):
 
 ```sh
@@ -157,12 +165,10 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" copy -- VIDEO_ID NAME FILE
 
 `brief` sums up in one line what is saved for a video: each answer's kind and
 span, its state when not ok, and the kept media. `show` lists each answer with
-its span, settings, date and, for a request that reached Gemini, how long it
-took, its finish reason, tokens and cost:
-`transcript_START-ENDs_ID.json`, `question_START-ENDs_ID.md` or
-`stills_TIMESs_ID.md` from Gemini, `speech_START-ENDs_ID.md` from the
-speech-to-text model, `captions_0-ENDs_ID.md` from YouTube, with times in
-seconds. `read` takes such a NAME, or NAME.record.json for its record, or,
+its span, settings, date and, for a request that reached a model, how long it
+took, how it ended and its cost: `speech_START-ENDs_ID.md` from the
+speech-to-text model, `question_START-ENDs_ID.md` or `stills_TIMESs_ID.md` from
+Gemini, `captions_0-ENDs_ID.md` from YouTube, with times in seconds. `read` takes such a NAME, or NAME.record.json for its record, or,
 for a transcript or kept captions, NAME.reply.json for the service's whole
 reply (every word's times, or the caption events). With `--start` and/or
 `--end` (seconds in the video), `read` gives only the part of a timed answer
@@ -178,16 +184,23 @@ claude.ai: notes or summaries the user asks you to keep go there too, and
 files they put there are theirs to point you to. Never delete anything in
 it. `read` with `NAME.record.json`
 gives the full record, the prompt included. If an answer covers what you need,
-read it and do not call Gemini. A transcript marked `OLDER prompt` was made
-with an earlier transcript prompt; it is still usable, but tell the user. A
-`partial` answer was cut off and a `failed` one has only its record; do not rely
-on either. A `running` request is still going: wait for it rather than sending
-it again.
+read it and send no request. A `partial` answer was cut off and a `failed` one
+has only its record; do not rely on either. A `running` request is still going:
+wait for it rather than sending it again.
+
+A saved `transcript_START-ENDs_ID.json` is a transcript of a clip by Gemini,
+which new transcripts do not use. Read it like any other saved answer, and tell
+the user it is unverified. `show` says of each whether it `marks doubt in its
+text`: `{word?}` is a best reading of a poor sound, `[unclear]` a stretch whose
+sound suggests no word, `[crosstalk]` overlapping voices that cannot be
+followed. Pass those marks on rather than dropping them; unmarked words can
+still be wrong. One that `does not mark doubt reliably` has an `audibility`
+label per segment, which has called crosstalk clear.
 
 ## Speech-to-text transcript
 
-A video without usable captions is transcribed by Microsoft's MAI-Transcribe
-2.5, a speech-to-text model, through the same OpenRouter key:
+Transcripts are made by Microsoft's MAI-Transcribe 2.5, a speech-to-text model,
+through OpenRouter:
 
 ```sh
 python3 "${CLAUDE_SKILL_DIR}/scripts/transcribe.py" --video-url URL
@@ -216,13 +229,10 @@ video. Read the header and pass on what it says:
   the other man's denial came as one speaker's line, which reads as if the
   accuser denied it himself. Before you say who said a line in crosstalk,
   check that it fits that speaker's side.
-- The model does not mark doubt: every word reads as certain, clear or not.
-  Judge the words yourself as for a Gemini transcript (words that cannot be
-  what was said, names to look up; see "Thinking level for a transcript"
-  below), and tell the user that the transcript is unverified. The same audio
-  sent again came back with a few words different, some changing the meaning,
-  so a second request is no check on the first. It writes words even where
-  background speech makes them impossible to make out.
+- The model does not mark doubt: every word reads as certain, clear or not,
+  even under background speech no one could make out. The same audio sent again
+  came back with a few words different, some changing the meaning, so a second
+  request is no check on the first.
 - When it mishears, it mostly writes the sound it heard: often not a real word,
   or a near miss of the right one (ক্যামেরাব্যান্ড for ক্যামেরাম্যান,
   নাঈদ for নাহিদ, "dharm respect" for Hindi dharmnirpeksh). From the language
@@ -236,65 +246,13 @@ video. Read the header and pass on what it says:
   each language in its own script (English words in Latin letters inside
   Bengali). The language it detected is in the header.
 
-The whole reply, with every word's start and end time, is kept beside the
-answer as `NAME.reply.json`, for finding the exact second a word was said. To
-find one, read the timed transcript (by span if long) and find the passage,
-which spelling or script differences cannot hide from you as they would from
-a text search; then read the reply's words for those few seconds only.
-Each request's record is `NAME.record.json`, and every request is one line in
-the store's `speech-requests.jsonl`. Errors are handled as for Gemini (below):
-an error ending in "[OpenRouter's details: ...]" says what OpenRouter said.
+When the video has captions, compare a doubtful spot with them. When it has
+none, nothing checks the transcript but you, and the user may not be listening.
+Judge it by what you can see:
 
-How good it is: on four hard Bengali and Hindi videos (street interviews, two
-shouting TV debates) it agreed with YouTube's automatic captions on 85-88% of
-the words, and on 61% in a shouting match, where it kept speech that YouTube's
-dropped. Where the two disagreed and the owner listened, neither was clearly
-better; they fail in different ways.
-
-Gemini's transcript (below) costs more and goes in clips, but marks doubt word
-by word. Use it instead when the user asks, or for a stretch where knowing
-which words were unclear matters.
-
-## Gemini
-
-Gemini is the eyes and ears for what captions lack, such as a board, a slide, or
-a video without captions. Ask it what is visible or audible, and do the reasoning
-yourself.
-
-Transcript of a clip:
-
-```sh
-python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
-  --video-url URL --start 0 --end 600 --transcript
-```
-
-Every answer, of any kind, is saved in the store, and its first stderr line
-(`answer: PATH`) names the file before anything is sent. The answer is also
-printed; for a copy where the user wants one, use `store.py copy`.
-
-A transcript marks doubt inside each segment's text, by the quality of the
-sound: `{word?}` is Gemini's best reading of a faint, masked, distorted or
-cut-off word, `[unclear]` a stretch whose sound suggests no word, and
-`[crosstalk]` overlapping voices that cannot be followed. Pass the markers on to
-the user rather than dropping them. Unmarked words are not guaranteed: on hard
-audio Gemini still writes some guesses unmarked, fluent words that fit the
-context, so check what matters with the user or a second source.
-
-### Thinking level for a transcript
-
-Leave `--thinking-level` unset for the first transcript of a clip (`medium`),
-and do not go lower: at `low`, Gemini sometimes did not think at all and then
-marked no doubt. You asked Gemini because captions are missing or poor, so
-there is nothing to check its answer against, and the user may not be checking
-either. Judge the answer yourself, by what you can see:
-
-- thinking tokens near 0 in the summary line;
 - a language or script that does not fit the video's title, description or
   channel;
-- many `{word?}` and `[unclear]` marks, or a thought summary that is unsure who
-  is speaking, which language it is, or what is said;
-- sentences that do not follow from each other, repeated segments, or times out
-  of order or past the end of the clip;
+- sentences that do not follow from each other, or repeated segments;
 - words that cannot be what was said at that point, judged from your own
   understanding of the language and the subject: a word that does not exist,
   one that breaks the sentence, a term from the wrong field, or a near miss of
@@ -305,32 +263,47 @@ either. Judge the answer yourself, by what you can see:
   terms are often outside standard vocabulary, so look up the ones the video's
   topic involves (from its title, description and the transcript) with a web
   search: that shows a misheard name, and also an odd word that is in fact
-  right. A suspected mishearing is a sign to report, with the likely word given
-  as your inference; never change the transcript for it. This catches words
-  that do not fit; it cannot catch Gemini's fluent guesses, which fit by
-  nature.
+  right.
 
-When you see such signs, tell the user which ones, and ask whether to send that
-clip again at `high`, with a rough cost (at least what the first request cost:
-thinking is billed as output). Say that `high` has not been tested on
-transcripts: it may hear better, or it may guess more from the context and mark
-less doubt. Do not resend until the user agrees. If they do, put the reason in
-`--note` and compare the two answers: where they differ, give the user both
-readings as doubtful; where they agree, that is still not proof. The video's
-title or description, or what the user has said, may be a reason to ask about
-`high` before the first request, but only as a hint, since you cannot hear the
-audio.
+This catches words that do not fit, not a wrong word that does. Tell the user
+what looks misheard, with the likely word as your inference, and that the
+transcript is unverified; never change the transcript. If one spot matters, you
+can offer it for the user to check ("at 0:42 it is X or Y; listen if you want
+to be sure") and carry on either way.
 
-At any level, tell the user what remains uncertain: the marked words, where two
-answers differ, and that a Gemini transcript is unverified. If one spot
-matters, you can offer it for the user to check ("at 0:42 it is X or Y; listen
-if you want to be sure") and carry on either way.
+The whole reply, with every word's start and end time, is kept beside the
+answer as `NAME.reply.json`, for finding the exact second a word was said. To
+find one, read the timed transcript (by span if long) and find the passage,
+which spelling or script differences cannot hide from you as they would from
+a text search; then read the reply's words for those few seconds only.
+Each request's record is `NAME.record.json`, and every request is one line in
+the store's `speech-requests.jsonl`. The script retries when the service is
+busy or unreachable; an error with "[OpenRouter's details: ...]" says what
+OpenRouter said.
+
+How good it is: on four hard Bengali and Hindi videos (street interviews, two
+shouting TV debates) it agreed with YouTube's automatic captions on 85-88% of
+the words, and on 61% in a shouting match, where it kept speech that YouTube's
+dropped. Where the two disagreed and the owner listened, neither was clearly
+better; they fail in different ways.
+
+## Gemini
+
+Gemini looks at a clip or at stills for what is visible, such as a board, a
+slide, or what happens on screen. Ask it what is there, and do the reasoning
+yourself. It is reached through OpenRouter, which can refuse Google's models to
+an account (403, "violation of provider Terms Of Service"). Then every Gemini
+request fails the same way: send no more, tell the user, and look in a browser
+if you have one.
+
+Every answer is saved in the store, and its first stderr line (`answer: PATH`)
+names the file before anything is sent. The answer is also printed; for a copy
+where the user wants one, use `store.py copy`.
 
 A question or stills need the whole video, downloaded once and kept in the
 store the first time it is needed, which can take minutes (about 2.5 for a
 78-minute video, 1.3 for a 34-minute one); later requests start at once. Run
-such a first request on a long video in the background. A transcript, from
-either route, needs the audio track, downloaded once (about 1 MB a minute).
+such a first request on a long video in the background.
 
 Kept media use disk until deleted: from 2.4 to 8.6 MB a minute of video so far.
 Before a download, its size is checked against the two disk limits
@@ -352,8 +325,8 @@ download over the limit. The free-space limit is never passed. Delete an answer
 only when the user asks: `store.py delete-answer -- VIDEO_ID NAME`. When the
 user is done with a video, offer to delete its media.
 
-A one-off question is saved too, like every answer. Gemini gets the clip as
-video at 360p with its sound, so it sees and hears it:
+For a question about a clip, Gemini gets the clip as video at 360p with its
+sound, so it sees and hears it:
 
 ```sh
 python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
@@ -405,8 +378,7 @@ in `--note`, which the record keeps:
   `MAX_TOKENS`, look at its record: when thinking took much of the output, a
   lower level may fit; when the answer itself was long, use a smaller clip. If
   an answer misreads who is speaking or what is on screen, its thought summary
-  may show why, and a higher level may help. For transcripts, see "Thinking
-  level for a transcript" above.
+  may show why, and a higher level may help.
 - `--max-output-tokens`: leave it unset unless the user wants to cap what one
   request can cost. Google advises lowering the thinking level rather than
   setting a small limit, which cuts the answer off but still bills the
@@ -419,7 +391,7 @@ waiting about 75 seconds in all between tries; since each refusal can take a
 minute, this can last several minutes. If it then reports "Gemini overloaded",
 try again a few minutes later. "OpenRouter balance too low" means the user must
 top up their OpenRouter balance (see Requirements); other errors repeat, so
-change the request. An error ending in "[OpenRouter's details: ...]" gives
+change the request. An error with "[OpenRouter's details: ...]" gives
 what OpenRouter said about the failure, such as which provider refused; pass
 it on to the user.
 
@@ -432,17 +404,14 @@ the answer went. The script's last stderr line before any error summarizes it
 and gives its id. Read the records when a request goes wrong or when choosing
 settings for the next one.
 
-Long videos go in clips, one at a time: 600 seconds with a 4-second overlap for
-transcripts (only 60 and 120 seconds have been tested on this route, so start
-smaller and grow). For a question, send the shortest clip that covers what you
-need: video costs about 100 tokens a second, and clips up to 5 minutes were
-tested. Start with one clip and continue only if it works. If a clip fails or
-returns an incomplete answer, change the request (a smaller clip, or other
-settings) rather than sending the same one again. Timestamps in transcripts
-count from the start of the video. So do the `[MM:SS]` times in an answer to a
-question, which Gemini is asked to use and the script moves; a time written any
-other way counts from the clip's start. Gemini's times for things seen run up
-to 1 second early.
+For a question about a clip, send the shortest clip that covers what you need:
+video costs about 100 tokens a second, and clips up to 5 minutes were tested.
+A longer stretch goes in clips, one at a time: start with one and continue only
+if it works. If a clip fails or returns an incomplete answer, change the request
+(a smaller clip, or other settings) rather than sending the same one again. The
+`[MM:SS]` times in an answer count from the start of the video: Gemini is asked
+to use that form and the script moves them. A time written any other way counts
+from the clip's start.
 
 Each call costs money, so check the store first and do not repeat a call that
 succeeded.

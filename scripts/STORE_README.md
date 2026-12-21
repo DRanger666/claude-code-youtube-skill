@@ -40,11 +40,11 @@ An answer's NAME says what it is, where it is in the video, and when it was
 asked (the request's ID, a UTC time and 4 random hex digits):
 
 ```text
-transcript_START-ENDs_ID.json     Gemini: a transcript of START to END seconds
+speech_START-ENDs_ID.md           speech-to-text model: a transcript of START to END seconds
 question_START-ENDs_ID.md         Gemini: an answer to a question about that clip
 stills_TIMESs_ID.md               Gemini: an answer about the frames at those times
-speech_START-ENDs_ID.md           speech-to-text model: a transcript of START to END seconds
 captions_0-ENDs_ID.md             YouTube: the video's captions in its spoken language, the whole track
+transcript_START-ENDs_ID.json     Gemini: a transcript of START to END seconds (kept; new ones are speech_)
 ```
 
 The kind at the start of a NAME says which service made it, and this list is

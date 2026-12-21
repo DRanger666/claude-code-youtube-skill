@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
 """Transcribe a YouTube video's sound with a speech-to-text model, through
-OpenRouter: a second route to a transcript, beside Gemini's (gemini_video.py
---transcript), for a video without usable captions.
+OpenRouter, for a video without usable captions.
 
 The sound is cut here from the video's kept audio track (media.py downloads
-each video once), as mono MP3, exactly as the Gemini route cuts it, and sent
-to OpenRouter's /audio/transcriptions with one key, OPENROUTER_API_KEY. The
-model is Microsoft's MAI-Transcribe 2.5, served only by Azure, with speaker
-labels on. Without --start and --end the whole video goes in one request; a
+each video's once), as mono MP3, and sent to OpenRouter's
+/audio/transcriptions with one key, OPENROUTER_API_KEY. The model is
+Microsoft's MAI-Transcribe 2.5, served only by Azure, with speaker labels on. Without --start and --end the whole video goes in one request; a
 45-minute debate took 19 seconds and cost $0.076 (experiments
 2026-12-05-mai-transcribe).
 
 The model returns segments with start and end times and a speaker number, and
 every word with its times. It does not mark doubt: no confidence per word
-or segment came back, so unlike Gemini's transcripts nothing tells a clear
-word from a guessed one, and the same audio sent twice came back with a few
-words different. Speakers are numbered by the model (S0, S1, ...), not named;
+or segment came back, so nothing tells a clear word from a guessed one, and
+the same audio sent twice came back with a few words different. Speakers are numbered by the model (S0, S1, ...), not named;
 the numbers hold only within one request, and one person can get two.
 
 The answer is saved in the store (store.py), in the video's material/ folder,

@@ -409,7 +409,7 @@ def outcome_text(record):
     return "; ".join(parts)
 
 
-def answer_line(name, record, state, current_prompt=None):
+def answer_line(name, record, state):
     """One answer, with what a later session needs to judge it."""
     if record is None:
         return f"  {name}  [{state}]"
@@ -432,9 +432,12 @@ def answer_line(name, record, state, current_prompt=None):
         parts.append(outcome_text(record))
     if record.get("imported"):
         parts.append(f"imported from {record['imported'].get('from')}: {record['imported'].get('note', '')}")
-    if record.get("mode") == "transcript" and current_prompt:
-        parts.append("current prompt" if record.get("prompt_sha256") == current_prompt
-                     else f"OLDER prompt ({record.get('prompt_version') or 'version unknown'})")
+    if record.get("mode") == "transcript":
+        # A Gemini transcript. Only the prompt's version v3 had doubt marked
+        # inside the text; earlier ones have an audibility label per segment,
+        # which called crosstalk clear (experiments 2026-11-25-transcript-marking).
+        parts.append("marks doubt in its text" if record.get("prompt_version") == "v3"
+                     else "does not mark doubt reliably")
     if record.get("prompt"):
         prompt = record["prompt"]
         parts.append("prompt: " + (prompt if len(prompt) <= 160 else prompt[:160] + "..."))
@@ -445,7 +448,7 @@ def answer_line(name, record, state, current_prompt=None):
     return f"  {name}  [{state}]  " + "; ".join(parts)
 
 
-def show(video, current_prompt=None):
+def show(video):
     """One video: its info, its media, and every answer. A video the store has
     nothing for is an answer too, not an error: nothing is saved for it yet."""
     if not folder(video).is_dir():
@@ -461,7 +464,7 @@ def show(video, current_prompt=None):
     ]
     found = answers(video)
     lines.append(f"Answers ({len(found)}):" if found else "No answers yet.")
-    lines += [answer_line(name, record, state, current_prompt) for name, record, state in found]
+    lines += [answer_line(name, record, state) for name, record, state in found]
     return "\n".join(lines)
 
 
@@ -677,7 +680,7 @@ def delete_answer(video, name):
     return f"Deleted the answer {base} of {video}"
 
 
-def main(arguments=None, current_prompt=None):
+def main(arguments=None):
     parser = argparse.ArgumentParser(description="The YouTube store: list it, sum up, show, read or copy a "
                                                  "video's material, delete media or an answer.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -708,7 +711,7 @@ def main(arguments=None, current_prompt=None):
         if args.command == "brief":
             print(brief(video))
         elif args.command == "show":
-            print(show(video, current_prompt))
+            print(show(video))
         elif args.command == "read":
             print(read(video, args.name, args.start, args.end), end="")
         elif args.command == "copy":
@@ -722,9 +725,4 @@ def main(arguments=None, current_prompt=None):
 
 
 if __name__ == "__main__":
-    # show marks a transcript made with an older prompt; the current one is
-    # gemini_video's, which imports this module. Its folder is put on the path
-    # because python3 -I leaves a script's own folder off it.
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import gemini_video
-    main(current_prompt=gemini_video.transcript_prompt_hash())
+    main()

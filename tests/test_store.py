@@ -177,14 +177,13 @@ class SpaceTests(StoreTest):
 class ListingTests(StoreTest):
     def test_one_video_shows_its_media_and_every_answer_with_its_settings(self):
         self.keep("DStYkSO4Cc0", title="A talk", channel="A channel", duration=600, last_used=int(time.time()))
-        self.answer("DStYkSO4Cc0", "transcript_0-60s_20261130T101500Z-ab12.json", prompt_sha256="new",
-                    prompt_version="v3")
-        self.answer("DStYkSO4Cc0", "transcript_60-120s_20261129T101500Z-cd34.json", prompt_sha256="old",
-                    prompt_version="v2")
+        self.answer("DStYkSO4Cc0", "transcript_0-60s_20261130T101500Z-ab12.json", prompt_version="v3")
+        self.answer("DStYkSO4Cc0", "transcript_60-120s_20261129T101500Z-cd34.json",
+                    prompt_version="before v3")
         self.answer("DStYkSO4Cc0", "question_0-60s_x.md", outcome="incomplete", mode="prompt", prompt="Who speaks?")
         self.answer("DStYkSO4Cc0", "stills_5-6s_y.md", outcome="failed", mode="stills", stills={"asked": [5, 6]},
                     error="Gemini overloaded")
-        lines = store.show("DStYkSO4Cc0", current_prompt="new").splitlines()
+        lines = store.show("DStYkSO4Cc0").splitlines()
         self.assertEqual(lines[0], "DStYkSO4Cc0  'A talk'  by A channel, 10 min")
         self.assertRegex(lines[2], r"^Media: 4 MB \(audio 1 MB, video 3 MB\); last used \d{4}-")
         self.assertEqual(lines[4], "Answers (4):")
@@ -193,8 +192,8 @@ class ListingTests(StoreTest):
         self.assertIn("stills_5-6s_y.md  [failed]  stills at 5s, 6s;", lines[6])
         self.assertIn("error: Gemini overloaded", lines[6])
         self.assertIn("transcript_0-60s_20261130T101500Z-ab12.json  [ok]  transcript 0-60s; "
-                      "google/gemini-4-hydrogen; thinking medium; made 20261130; cost $0.0123; current prompt", lines[7])
-        self.assertIn("OLDER prompt (v2)", lines[8])
+                      "google/gemini-4-hydrogen; thinking medium; made 20261130; cost $0.0123; marks doubt in its text", lines[7])
+        self.assertIn("; does not mark doubt reliably", lines[8])
 
     def test_a_finished_request_shows_how_it_ended_as_its_summary_line_does(self):
         import gemini_video
@@ -214,8 +213,8 @@ class ListingTests(StoreTest):
         self.answer("DStYkSO4Cc0", "transcript_0-60s_x.json", finish_reason="STOP", usage=google_usage)
         self.answer("DStYkSO4Cc0", "transcript_60-120s_y.json", usage={})
         lines = store.show("DStYkSO4Cc0").splitlines()
-        self.assertTrue(lines[-2].endswith("; made 20261130; finish STOP"), lines[-2])
-        self.assertTrue(lines[-1].endswith("; made 20261130"), lines[-1])
+        self.assertIn("; made 20261130; finish STOP; ", lines[-2])
+        self.assertIn("; made 20261130; does not", lines[-1])
 
     def test_answers_are_listed_by_kind_then_by_time_in_the_video(self):
         for name in ("transcript_1110-1230s_a.json", "transcript_120-240s_b.json", "stills_12.5s_c.md",
@@ -488,11 +487,6 @@ class CommandTests(StoreTest):
         code, out, err = self.run_command("delete", "--", "aaaaaaaaaaa")
         self.assertEqual((code, out, err), (1, "", "No kept media for aaaaaaaaaaa\n"))
         self.assertEqual(self.run_command("show", "--", "no-video")[2], "Not a YouTube video link or ID: no-video\n")
-
-    def test_show_marks_transcripts_against_the_current_prompt(self):
-        import gemini_video
-        self.answer("aaaaaaaaaaa", "t.json", prompt_sha256=gemini_video.transcript_prompt_hash())
-        self.assertIn("current prompt", self.run_command("show", "--", "aaaaaaaaaaa")[1])
 
 
 if __name__ == "__main__":

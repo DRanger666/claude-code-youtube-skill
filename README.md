@@ -2,8 +2,8 @@
 
 The `work-with-youtube` skill lets Claude Code read YouTube videos. It reads a
 video's captions in the language spoken in it first. For a video with no
-usable captions, a speech-to-text model transcribes the sound; Gemini answers
-what captions cannot supply, such as a slide or a board. Both go through
+usable captions, a speech-to-text model transcribes the sound; Gemini looks at
+what neither can supply, such as a slide or a board. Both go through
 OpenRouter.
 
 It is the third of three projects, each built for where it runs.
@@ -85,7 +85,7 @@ video's track can come back in another language, and with a language that has
 no track YouTube's machine translation comes back, unmarked. They
 also take a reply from YouTube that lacks the video, as when YouTube asks the
 client to sign in, for a video without captions, which sends Claude to pay
-Gemini for a transcript the captions would have given. The skill's `scripts/youtube_video.mjs` fixes both, so
+for a transcript the captions would have given. The skill's `scripts/youtube_video.mjs` fixes both, so
 captions come from it alone, in Claude Code and in the web connector alike.
 
 ## Keys
@@ -106,8 +106,8 @@ example `read -rs key; printf %s "$key" | sha256sum | cut -c1-8`.
 
 ## One route: OpenRouter, pinned to Google AI Studio
 
-Every request goes to OpenRouter's Chat Completions with one key, and every
-request is paid. Google's Gemini API called directly, with free keys rested
+Every Gemini request goes to OpenRouter's Chat Completions with one key, and
+every request is paid. Google's Gemini API called directly, with free keys rested
 in turn when rate-limited, was left out: two routes in parallel would mean two
 request and answer formats and a hand-over between them that needs its own
 tests.
@@ -117,11 +117,13 @@ Requests are pinned to Google AI Studio's standard endpoint, with no fallback
 require_parameters: true}`). On Vertex, the other provider OpenRouter offers
 for Gemini, a Bengali transcript's times fell behind by up to 16 seconds in
 5 answers of 5, while AI Studio's held; `require_parameters` keeps out any
-endpoint that would ignore the transcript schema. Evidence:
+endpoint that would ignore a setting. Evidence:
 `2026-11-22-transcript-schema` and `2026-11-23-schema-thinking` in the
 experiments. When Gemini is overloaded or rate limited, the script waits and
 retries; a 402 means the balance needs topping up (OpenRouter refuses video
-below $1.00 of balance, whatever the request costs).
+below $1.00 of balance, whatever the request costs). OpenRouter can also refuse
+Google's models to an account (a 403 naming the provider's terms); then every
+Gemini request fails the same way, and the error says so.
 
 ## The store
 
@@ -175,8 +177,8 @@ requests carry its cookie. A process that starts its own session is, to
 YouTube, a first-time visitor asking for a video at once, and Claude Code
 starts a process per command, the connector one per restart: a stream of
 first-time visitors. Both refusals seen on 2026-12-03 ("Sign in to confirm
-you're not a bot", once in a claude.ai chat, which made Claude pay Gemini for
-a transcript the captions already gave) came on a fresh session.
+you're not a bot", once in a claude.ai chat, which made Claude pay for a
+transcript the captions already gave) came on a fresh session.
 
 So `scripts/youtube_video.mjs` keeps the session in the store's
 `youtube-session/` (mode `0700`, files `0600`), and Claude Code and the
@@ -201,8 +203,8 @@ records.
 
 `scripts/media.py` downloads a video the first time a request needs it: its
 video stream at 720p (the best below if it has no 720p), without sound, and its
-audio track, kept in the store as `video.*` and `audio.*`. A transcript, from
-either route, downloads the audio track alone (`-f ba`): about 1 MB a minute,
+audio track, kept in the store as `video.*` and `audio.*`. A transcript
+downloads the audio track alone (`-f ba`): about 1 MB a minute,
 a tenth or less of the video stream, which a transcript never uses. Every clip is cut
 from them locally with ffmpeg. The download is two yt-dlp runs on one reading
 of YouTube's page: `--dump-single-json` reads the details, with the chosen
@@ -249,58 +251,28 @@ notes the upgrade.
 
 ## Transcripts
 
-A Gemini transcript needs only the sound, so the script cuts the clip from the
-kept audio track, sends it as mono MP3 (`input_audio`), and moves the answer's
-timestamps from the start of the clip to the start of the video. The schema
-goes as a strict `response_format`.
-
-Doubt is marked inside the text, word by word, by the quality of the sound:
-`{word?}`, `[unclear]` and `[crosstalk]`. A per-segment `audibility` label
-(clear, uncertain, inaudible) is not used: it marked a Bengali debate's
-crosstalk clear in most of 8 answers. The
-prompt also tells Gemini that YouTube audio is often harder than it sounds and
-to reason more carefully where it notices that. With both, at thinking
-`medium`, each of 3 debate answers marked doubt at the places Gemini on the web
-marked [unclear], and clear speech stayed unmarked; each request cost about 1.6
-times as much as before. Not solved: some guesses that fit the context are still
-written unmarked. Evidence: `2026-11-25-transcript-marking` (version v3) in the
-experiments.
-
-Thinking stays `medium` unless the user agrees to more. `high` and `xhigh` have
-not been tried on transcripts, and more reasoning might mean more guesses from
-the context rather than fewer. In real use Gemini is asked for a transcript
-because captions are missing or poor, so the experiments' way of judging an
-answer, against captions or another transcript, is not available. SKILL.md
-therefore has Claude judge the answer from what it can see (the thinking
-tokens, the doubt marks, the thought summary, coherence, the language, and
-whether each word could be what was said there, from its own understanding of
-the language and the subject, with web searches for names and terms) and ask
-the user before resending a clip at `high`. That last judgment is about which
-words fit, never about whether the speaker is right: speakers are often wrong
-or misleading, and a transcript keeps what they said.
-
-On 2026-11-20 the same 60-second clip took 7,202 input tokens as video and
-2,813 as audio, with transcripts that matched: video frames cost 75 tokens a
-second and the audio 30.
-
-## Speech-to-text transcripts
-
 `scripts/transcribe.py` sends a video's sound to Microsoft's MAI-Transcribe 2.5
-through OpenRouter's `/audio/transcriptions`, with the same key: the clip cut
-from the kept audio track as for a Gemini transcript (mono MP3, 32 kbps), Azure
-as the only provider, speaker labels on, `verbose_json` with segment and word
-times. The whole video goes in one request unless `--start` and `--end` are
+through OpenRouter's `/audio/transcriptions`, with the same key: the sound cut
+from the kept audio track (mono MP3, 32 kbps), Azure as the only provider,
+speaker labels on, `verbose_json` with segment and word times. The whole video goes in one request unless `--start` and `--end` are
 given. The readable answer (`speech_START-ENDs_ID.md`) gives one line per
 stretch of speech with its time and speaker number; a segment over 30 seconds
 is split at sentence ends by its words' times. The whole reply is kept beside
 it (`NAME.reply.json`), with times moved to the video's.
 
-It gives the skill a way to transcribe that does not depend on Gemini being
-reachable through OpenRouter, and it is cheap and fast: $0.10 an hour of audio (Microsoft's price until
-the end of 2026), against Gemini's clips. Microsoft's own figures put it first
-among the models it compared on Bengali and Hindi, ahead of Gemini 3.5
-Transcribe and ElevenLabs Scribe v2; no independent test of it on those
-languages was found. What the route relies on was checked on 2026-12-05
+Transcripts have this one route. Gemini can transcribe too, and with the prompt
+worked out in `2026-11-25-transcript-marking` it marks words whose sound is
+doubtful, which MAI does not. It was left out all the same: it costs about
+twelve times as much, was tested only on clips of 1 and 2 minutes, does not say
+who speaks, and still wrote some guesses unmarked. MAI takes a whole video in
+one request, numbers its speakers, and has been good enough in use. The cost
+accepted is having no doubt marks. Gemini transcripts already in a store stay
+readable (`transcript_`), by span too.
+
+It is cheap and fast: $0.10 an hour of audio (Microsoft's price until the end of
+2026). Microsoft's own figures put it first among the models it compared on
+Bengali and Hindi, ahead of Gemini 3.5 Transcribe and ElevenLabs Scribe v2; no
+independent test of it on those languages was found. What the route relies on was checked on 2026-12-05
 (`2026-12-05-mai-transcribe` in the experiments): 2 minutes of the Bengali
 debate in 5.4 s for $0.0034, and the whole 45.5-minute debate in one request,
 a 14.6 MB body, in 18.9 s for $0.076, with 5 speakers, no gap over 5 seconds,
@@ -321,10 +293,13 @@ about as good as YouTube's own automatic captions, which makes it a usable
 transcript for a video that has none, at about a twelfth of Gemini's price.
 
 What it does not give: doubt. The reply has no confidence for words or
-segments, so nothing marks an unclear word, unlike Gemini's `{word?}`. The
-transcript says so in its header, and SKILL.md has Claude judge the words and
-tell the user it is unverified; Gemini's transcript stays available for a
-stretch where doubt matters. Speakers are numbers, not names, and hold only
+segments, so nothing marks an unclear word. The transcript says so in its
+header, and SKILL.md has Claude judge it from what it can see (coherence, the
+language, and whether each word could be what was said there, from its own
+understanding of the language and the subject, with web searches for names and
+terms) and tell the user it is unverified. That judgment is about which words
+fit, never about whether the speaker is right: speakers are often wrong or
+misleading, and a transcript keeps what they said. Speakers are numbers, not names, and hold only
 within one request. Not built: a list of key terms to help with names and
 terms (OpenRouter's `keyterms`, which this model supports), and splitting long
 audio; neither has been tried. Choosing a video's terms would take Claude's and
@@ -367,15 +342,13 @@ has its record beside its answer as `NAME.record.json`. Records are written by
 Claude Code and by the [web connector](https://github.com/DRanger666/claude-web-youtube-connector)
 alike, since both run the same script. A record holds:
 
-- the clip, the prompt, a SHA-256 of the prompt (and schema) exactly as sent,
-  for a transcript the prompt's version (`v3`), the model and settings, who asked (`claude-code` or the
-  connector), and the caller's note on why it chose those settings
+- the clip, the prompt, a SHA-256 of the prompt exactly as sent, the model and
+  settings, who asked (`claude-code` or the connector), and the caller's note on
+  why it chose those settings
 - the media: whether it was downloaded or already kept, the yt-dlp version and
   any upgrade, the download's size (and whether it was estimated), and the kept
-  files; and the clip: its size, and for a transcript
-  whether the timestamps were moved to the video's time (not when the answer
-  was cut off), for a question how many `[MM:SS]` times were moved; or the
-  stills: the times asked and sent, the detail, the image format and size
+  files; and the clip: its size, and how many `[MM:SS]` times were moved to the
+  video's time; or the stills: the times asked and sent, the detail, the image format and size
 - the key's fingerprint and each attempt (HTTP status, time, error, and for
   an attempt that failed, OpenRouter's whole reply, whose `error.metadata` can
   name the provider that refused and why)

@@ -69,8 +69,8 @@ PROGRESS = [
     "--progress-template", "download:PROGRESS %(progress.{status,downloaded_bytes})j",
     "--progress-template", "postprocess:POSTPROCESS %(progress.{status,postprocessor})j",
 ]
-# Mono MP3 at 32 kbps transcribed as well as the full video in a test on
-# 2026-11-20; audio costs the same 30 tokens a second at any bitrate.
+# Mono MP3 at 32 kbps: what the transcription tests sent, and small enough for
+# a whole video in one request (a 45-minute debate made a 14.6 MB body).
 AUDIO_BITRATE = "32k"
 # The best video stream at 720p or below, without sound, and the best audio
 # track, as two files from one run. %(vcodec)s is "none" for the audio track.
