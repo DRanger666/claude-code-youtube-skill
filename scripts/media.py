@@ -349,7 +349,10 @@ def cut_stills(video, times, run=run):
     with tempfile.TemporaryDirectory() as folder:
         for number, time in enumerate(times):
             output = Path(folder) / f"{number}.{suffix}"
-            process = run([program("ffmpeg"), "-v", "error", "-ss", f"{time:g}", "-i", str(video),
+            # One decoder thread: with more, ffmpeg 6.1.1 aborts on about 1 in
+            # 11 single frames of an AV1 video, a race as it stops after one
+            # frame (experiments 2026-12-22-claude-reads-frames).
+            process = run([program("ffmpeg"), "-v", "error", "-threads", "1", "-ss", f"{time:g}", "-i", str(video),
                            "-frames:v", "1", *quality, str(output)])
             if process.returncode != 0 or not output.exists() or output.stat().st_size == 0:
                 raise MediaError(f"ffmpeg could not cut the still at {time:g}s: {last_line(process)}")
