@@ -2,9 +2,10 @@
 
 The `work-with-youtube` skill lets Claude Code read YouTube videos. It reads a
 video's captions in the language spoken in it first. For a video with no
-usable captions, a speech-to-text model transcribes the sound; Gemini looks at
-what neither can supply, such as a slide or a board. Both go through
-OpenRouter.
+usable captions, a speech-to-text model transcribes the sound. For what is
+shown, such as a slide or a board, the skill cuts still frames for Claude to
+look at itself, and Gemini, which can watch video, says what happens in a clip.
+Both models are reached through OpenRouter.
 
 It is the third of three projects, each built for where it runs.
 [`chatgpt-work-youtube-skill`](https://github.com/DRanger666/chatgpt-work-youtube-skill)
@@ -321,18 +322,22 @@ the frames, 26 for the sound). Evidence: `2026-11-20-video-clips` and
 
 ## Stills
 
-For text and other detail, `--stills T1,T2,...` with `--prompt` sends the frames
-at those times instead of a clip: cut from the kept 720p file with
-`ffmpeg -ss T -i video -frames:v 1`, each after a line giving its time in the
-video, with `detail: high` and thinking `low`. A clip's frames are read at a
-fixed size, so a 720p clip reads text only about 18 px high or more; a still at
-`high` reads 6 px. Times past the end are refused (ffmpeg writes nothing there
-without an error) and repeated times merged. Up to 10 stills go as PNG, more as
-JPEG at `-q:v 2`: the tokens are the same (1,300 for a 720p still), and PNG is
-lossless but three times larger. `detail: original` is not offered: twice the
-image tokens with no reliable gain. Evidence: `2026-11-21-content-types`,
-`2026-11-21-claims-audit`, `2026-11-21-png-vs-jpeg` and
-`2026-11-21-stills-fetch` in the experiments, where each still was sent alone.
+For text and other detail, `scripts/stills.py --times T1,T2,...` cuts the frames
+at those times into picture files, and Claude looks at them itself. No second
+model reads them: on frames made to be hard to read, Claude read text 6 px high
+in a 720p frame about as well as Gemini does, and marked its doubt more often,
+while a clip's frames, which Gemini reads at a fixed size, show text only about
+18 px high or more. So a still costs nothing, and Gemini is kept for what Claude
+cannot do, which is to watch video.
+
+Each frame is cut from the kept 720p file with
+`ffmpeg -threads 1 -ss T -i video -frames:v 1`; with more decoder threads,
+ffmpeg 6.1.1 aborts on about 1 in 11 single frames of an AV1 video. Times past
+the end are refused (ffmpeg writes nothing there without an error) and repeated
+times merged. The pictures are JPEG at `-q:v 2`: small text read as well as in
+PNG, which is 3 to 9 times larger. They are not answers, so they are not kept in
+the store and no record is made. Evidence: `2026-12-22-claude-reads-frames`,
+`2026-11-21-content-types` and `2026-11-21-stills-fetch` in the experiments.
 
 ## Request records
 
@@ -348,7 +353,7 @@ alike, since both run the same script. A record holds:
 - the media: whether it was downloaded or already kept, the yt-dlp version and
   any upgrade, the download's size (and whether it was estimated), and the kept
   files; and the clip: its size, and how many `[MM:SS]` times were moved to the
-  video's time; or the stills: the times asked and sent, the detail, the image format and size
+  video's time
 - the key's fingerprint and each attempt (HTTP status, time, error, and for
   an attempt that failed, OpenRouter's whole reply, whose `error.metadata` can
   name the provider that refused and why)
@@ -393,8 +398,9 @@ jq -c 'select(.outcome != "ok") | {time, request, video, outcome, status, reason
   ~/YouTube_store/youtube-requests.jsonl
 ```
 
-The downloads that Gemini requests need are not in this file: each Gemini
-record says whether its media was downloaded, with the yt-dlp version.
+Downloads are not in this file: each Gemini or speech-to-text record says
+whether its media was downloaded, with the yt-dlp version. `stills.py` makes no
+record, and says on stderr when it downloaded a video.
 
 ## Development
 

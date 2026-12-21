@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""Ask Gemini about a clip or stills of a YouTube video, through OpenRouter.
+"""Ask Gemini about a clip of a YouTube video, through OpenRouter.
 
 Everything sent is cut here from the video's kept files (media.py downloads
 each video once). A question (--prompt) sends the clip as a 360p MP4 with its
 sound, so Gemini sees and hears it; its [MM:SS] times are moved to the video's.
-A question with --stills sends the frames at those times instead, at the kept
-resolution, each labelled with its time, for anything that needs careful
-looking, such as text.
 
 Requests go to OpenRouter's Chat Completions with one key, OPENROUTER_API_KEY,
 pinned to Google AI Studio's standard endpoint: never Vertex (whose times
@@ -55,13 +52,6 @@ import store  # noqa: E402
 # unless told otherwise; "medium" is where we start, to adjust from records.
 MODEL = "google/gemini-4-hydrogen"
 THINKING_LEVEL = "medium"
-# Stills have their own default: reading an image leans on vision and on
-# `detail`, and higher levels cost 3-4 times as much without reading better
-# (experiments 2026-11-21-content-types). Clips keep medium.
-STILLS_THINKING_LEVEL = "low"
-# `high` by default; `low` saved only 2-8% a request and lost about two pixels
-# of margin; `original` is not offered: twice the image tokens, no reliable gain.
-DETAILS = ("high", "low")
 # gemini-4-hydrogen's levels. It has no "minimal": Google's API rejects it, and
 # OpenRouter silently runs it as "low" (checked 2026-11-21).
 THINKING_LEVELS = ("low", "medium", "high", "xhigh")
@@ -86,11 +76,6 @@ WAIT_SECONDS = 5
 # a score or a verse, are left alone.
 TIMES_NOTE = "Write every time you give as [MM:SS] in square brackets, counted from the start of this clip."
 CLIP_TIME = re.compile(r"\[(\d{1,3}):([0-5]\d)(\.\d+)?\]")
-# Added to every stills question. The `?` sentence is the one the stills
-# experiments used: a `?` warns of a character Gemini could not read, though
-# its absence proves nothing (2026-11-21-content-types, 2026-11-21-claims-audit).
-STILLS_NOTE = ("Each image above is a still from the video, labelled with its time in the video. "
-               "Write ? for any character you cannot read.")
 
 class GeminiError(Exception):
     """A request that ended without a complete answer; the message says why."""
@@ -119,24 +104,6 @@ def shift_clip_times(text, seconds):
 def video_part(clip):
     """An MP4 clip with its sound; Gemini hears the sound track too."""
     return {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + base64.b64encode(clip).decode("ascii")}}
-
-
-def clock(seconds):
-    """A time in the video as MM:SS, with milliseconds only if it has them."""
-    milliseconds = round(seconds * 1000)
-    minutes, rest = divmod(milliseconds, 60000)
-    text = f"{minutes:02d}:{rest // 1000:02d}"
-    return text + (f".{rest % 1000:03d}".rstrip("0") if rest % 1000 else "")
-
-
-def still_parts(mime, stills, detail):
-    """Each still after a line giving its time in the video."""
-    parts = []
-    for time, image in stills:
-        parts.append({"type": "text", "text": f"Still at [{clock(time)}]:"})
-        parts.append({"type": "image_url", "image_url": {
-            "url": f"data:{mime};base64," + base64.b64encode(image).decode("ascii"), "detail": detail}})
-    return parts
 
 
 def build_request(parts, prompt, model=MODEL, thinking_level=None, max_output_tokens=None):
@@ -220,30 +187,15 @@ def record_response(record, response):
     return message.get("content") or ""
 
 
-def still_times(text):
-    """Comma-separated times in seconds, such as 2531,2532.5."""
-    try:
-        times = [round(float(item), 3) for item in text.split(",")]
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"not a list of seconds: {text}") from None
-    if any(not 0 <= time < float("inf") for time in times):
-        raise argparse.ArgumentTypeError(f"times must be 0 or more seconds: {text}")
-    return times
-
-
 def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--video-url", required=True)
-    parser.add_argument("--start", type=int, help="seconds; for a clip (without --stills)")
-    parser.add_argument("--end", type=int, help="seconds")
-    parser.add_argument("--prompt", required=True, help="what to ask about the clip or the stills")
-    parser.add_argument("--stills", type=still_times,
-                        help="send the frames at these times (comma-separated seconds) instead of a clip")
-    parser.add_argument("--detail", choices=DETAILS, help="with --stills: how closely Gemini looks; default high")
+    parser.add_argument("--start", type=int, required=True, help="seconds")
+    parser.add_argument("--end", type=int, required=True, help="seconds")
+    parser.add_argument("--prompt", required=True, help="what to ask about the clip")
     parser.add_argument("--model", default=MODEL, help="an OpenRouter model ID")
-    parser.add_argument("--thinking-level", choices=THINKING_LEVELS,
-                        help=f"default {THINKING_LEVEL}, {STILLS_THINKING_LEVEL} for stills; "
-                             "which levels a model accepts differs")
+    parser.add_argument("--thinking-level", choices=THINKING_LEVELS, default=THINKING_LEVEL,
+                        help=f"default {THINKING_LEVEL}; which levels a model accepts differs")
     parser.add_argument("--max-output-tokens", type=int, help="thinking and answer together")
     parser.add_argument("--note", help="why these settings, kept in the request record")
     parser.add_argument("--caller", default="claude-code", help="who asked, kept in the request record")
@@ -252,19 +204,8 @@ def parse_arguments():
     parser.add_argument("--repeat", action="store_true",
                         help="send even if an identical request is running, for a second, independent answer")
     args = parser.parse_args()
-    if args.stills is not None:
-        if args.start is not None or args.end is not None:
-            parser.error("--stills takes its times instead of --start and --end")
-        args.detail = args.detail or DETAILS[0]
-        args.thinking_level = args.thinking_level or STILLS_THINKING_LEVEL
-    else:
-        if args.detail is not None:
-            parser.error("--detail is for --stills")
-        if args.start is None or args.end is None:
-            parser.error("--start and --end are required, except with --stills")
-        if not 0 <= args.start < args.end:
-            parser.error("Require 0 <= start < end")
-        args.thinking_level = args.thinking_level or THINKING_LEVEL
+    if not 0 <= args.start < args.end:
+        parser.error("Require 0 <= start < end")
     if args.max_output_tokens is not None and args.max_output_tokens < 1:
         parser.error("--max-output-tokens must be positive")
     args.video = video_id(args.video_url)
@@ -275,14 +216,12 @@ def parse_arguments():
 
 def new_record(args):
     """The request as asked; ask() adds what happened."""
-    if args.stills is not None:
-        where = {"mode": "stills", "stills": {"asked": args.stills, "detail": args.detail}}
-    else:
-        where = {"start": args.start, "end": args.end, "mode": "prompt"}
     return {
         "id": time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(2),
         "video": media.watch_url(args.video),
-        **where,
+        "start": args.start,
+        "end": args.end,
+        "mode": "prompt",
         "prompt": args.prompt,
         "model": args.model,
         "thinking_level": args.thinking_level,
@@ -295,17 +234,13 @@ def new_record(args):
 
 def answer_name(args, record):
     """The answer's file name in the store: the kind, the span, the request id."""
-    if args.stills is not None:
-        times = sorted(set(args.stills))
-        span = f"{times[0]:g}s" if len(times) == 1 else f"{times[0]:g}-{times[-1]:g}s"
-        return f"stills_{span}_{record['id']}.md"
     return f"question_{args.start}-{args.end}s_{record['id']}.md"
 
 
 def request_key(args):
     """What makes two requests the same request."""
-    same = {"start": args.start, "end": args.end, "stills": args.stills, "detail": args.detail, "prompt": args.prompt,
-            "model": args.model, "thinking_level": args.thinking_level, "max_output_tokens": args.max_output_tokens}
+    same = {"start": args.start, "end": args.end, "prompt": args.prompt, "model": args.model,
+            "thinking_level": args.thinking_level, "max_output_tokens": args.max_output_tokens}
     return hashlib.sha256(json.dumps(same, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -349,24 +284,14 @@ def ask(args, record, name):
     record["key"] = {"fingerprint": openrouter.fingerprint(key)}
     video, audio = media.fetch(args.video, record.setdefault("media", {}),
                                allow_over_limit=args.allow_over_media_limit, log=log_to_stderr)
-    if args.stills is not None:
-        # The labels give each still's time in the video, so the answer's
-        # times need no moving.
-        mime, stills = media.cut_stills(video, args.stills)
-        record["stills"].update(times=[time for time, _ in stills], format=mime,
-                                bytes=sum(len(image) for _, image in stills))
-        parts = still_parts(mime, stills, args.detail)
-        question = f"{args.prompt}\n\n{STILLS_NOTE}"
-    else:
-        clip = media.cut_video(video, audio, args.start, args.end)
-        parts, question = [video_part(clip)], f"{args.prompt}\n\n{TIMES_NOTE}"
-        record["clip"] = {"bytes": len(clip)}
+    clip = media.cut_video(video, audio, args.start, args.end)
+    parts, question = [video_part(clip)], f"{args.prompt}\n\n{TIMES_NOTE}"
+    record["clip"] = {"bytes": len(clip)}
     body = build_request(parts, question, args.model, args.thinking_level, args.max_output_tokens)
     record["prompt_sha256"] = text_hash(question)
     response = call_gemini(key, body, record["attempts"])
     text = record_response(record, response)
-    if args.stills is None:
-        text, record["clip"]["times_moved"] = shift_clip_times(text, args.start)
+    text, record["clip"]["times_moved"] = shift_clip_times(text, args.start)
     complete = record["finish_reason"] == "STOP"
     # An incomplete answer is kept, but never under a reusable name.
     saved = store.material_folder(args.video) / (name if complete else f"{name}.partial")
@@ -374,7 +299,7 @@ def ask(args, record, name):
     record["answer"] = str(saved)
     print(text)
     if not complete:
-        advice = "; use a smaller clip or fewer stills, a lower thinking level or a higher output limit"
+        advice = "; use a smaller clip, a lower thinking level or a higher output limit"
         raise GeminiError(f"Incomplete answer (finishReason {record['finish_reason']})"
                           + (advice if record["finish_reason"] == "MAX_TOKENS" else ""))
 

@@ -90,10 +90,10 @@ INSTALL = {
 CLIP_HEIGHT = 360
 CLIP_VIDEO = ["-c:v", "libx264", "-crf", "30", "-preset", "medium"]
 CLIP_AUDIO = ["-c:a", "aac", "-ac", "1", "-b:a", AUDIO_BITRATE]
-# Stills at the kept resolution: PNG for up to this many in a request,
-# high-quality JPEG beyond. Both cost the same tokens; PNG is lossless but about
-# three times larger (experiments 2026-11-21-png-vs-jpeg).
-PNG_STILLS = 10
+# Stills at the kept resolution, as JPEG at ffmpeg's best quality: Claude read
+# small text in them as well as in PNG, which is 3 to 9 times larger
+# (experiments 2026-12-22-claude-reads-frames).
+STILL_QUALITY = ["-q:v", "2"]
 
 
 class MediaError(store.StoreError):
@@ -335,7 +335,7 @@ def cut_video(video, audio, start, end, run=run):
 
 def cut_stills(video, times, run=run):
     """The frames at the given times (seconds), in time order with duplicates
-    merged, as (MIME type, [(time, image bytes)]). Times at or past the end
+    merged, as [(time, JPEG bytes)]. Times at or past the end
     of the video are refused before anything is cut, since ffmpeg would write
     nothing without an error (experiments 2026-11-21-stills-fetch)."""
     length = duration(video, run)
@@ -343,21 +343,19 @@ def cut_stills(video, times, run=run):
     if late:
         raise MediaError(f"Stills at {', '.join(f'{time:g}s' for time in late)} are past the end of the video "
                          f"({length:.0f}s)")
-    times = sorted(set(times))
-    suffix, mime, quality = ("png", "image/png", []) if len(times) <= PNG_STILLS else ("jpg", "image/jpeg", ["-q:v", "2"])
     stills = []
     with tempfile.TemporaryDirectory() as folder:
-        for number, time in enumerate(times):
-            output = Path(folder) / f"{number}.{suffix}"
+        for number, time in enumerate(sorted(set(times))):
+            output = Path(folder) / f"{number}.jpg"
             # One decoder thread: with more, ffmpeg 6.1.1 aborts on about 1 in
             # 11 single frames of an AV1 video, a race as it stops after one
             # frame (experiments 2026-12-22-claude-reads-frames).
             process = run([program("ffmpeg"), "-v", "error", "-threads", "1", "-ss", f"{time:g}", "-i", str(video),
-                           "-frames:v", "1", *quality, str(output)])
+                           "-frames:v", "1", *STILL_QUALITY, str(output)])
             if process.returncode != 0 or not output.exists() or output.stat().st_size == 0:
                 raise MediaError(f"ffmpeg could not cut the still at {time:g}s: {last_line(process)}")
             stills.append((time, output.read_bytes()))
-    return mime, stills
+    return stills
 
 
 def cut_audio(source, start, end, run=run):

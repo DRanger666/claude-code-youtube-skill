@@ -1,7 +1,7 @@
 ---
 name: work-with-youtube
-description: Work with YouTube videos, using the video's captions first, saved answers second, and new requests (a speech-to-text transcript, or Gemini) only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
-compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send sound, clips and stills to models through OpenRouter, read a key from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store. Everything it needs and writes is listed under Requirements in this file.
+description: Work with YouTube videos, using the video's captions first, saved answers second, and something new (a speech-to-text transcript, still frames to look at, or Gemini) only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
+compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send sound and clips to models through OpenRouter, read a key from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store. Everything it needs and writes is listed under Requirements in this file.
 ---
 
 # Work with YouTube
@@ -44,8 +44,9 @@ holds for it. Change this list whenever the skill's needs change.
     to the speech-to-text model and to YouTube; each video's captions, read
     from YouTube once; YouTube's whole reply to each request that was not
     ok; the YouTube session, shared with the web connector;
-  - clips and stills in the system's temporary folder, deleted after each
-    request;
+  - clips in the system's temporary folder, deleted after each request;
+    stills in a new folder there for each command, left for the system to
+    clear, or in the folder the command names;
   - only where the user asks: a copy of an answer (`store.py copy`), or
     notes you write for the user, in the store's `files/` unless they name
     another place;
@@ -71,11 +72,15 @@ For each video, use these in order and stop once the task is answered:
    - **Speech:** a transcript from the speech-to-text model, when the video has
      no usable captions, or when it matters who said what, which captions do
      not tell.
-   - **Anything visible** (a slide, a board, on-screen text, what happens on
-     screen): look yourself, if you have a browser tool such as Claude in
-     Chrome: open the video at that moment, pause it and take a screenshot. It
-     costs nothing. Otherwise ask Gemini: about stills for what needs careful
-     looking, about a clip for motion.
+   - **Anything visible** (a slide, a board, on-screen text): cut stills, the
+     frames at the times you give, and look at them yourself. It costs nothing.
+     - If you know the time, go straight to the stills.
+     - If you do not, first find where to look. Ask Gemini for a visual
+       overview of the stretch: it watches clips, which you cannot. If Gemini
+       is not available, work the times out from what is said in the captions
+       or the transcript, and cut a few frames around each.
+     - What moves, or happens between frames, only Gemini can see. Without it,
+       say that you saw only stills and what they cannot settle.
 
 ## A video's details and captions
 
@@ -167,8 +172,8 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" copy -- VIDEO_ID NAME FILE
 span, its state when not ok, and the kept media. `show` lists each answer with
 its span, settings, date and, for a request that reached a model, how long it
 took, how it ended and its cost: `speech_START-ENDs_ID.md` from the
-speech-to-text model, `question_START-ENDs_ID.md` or `stills_TIMESs_ID.md` from
-Gemini, `captions_0-ENDs_ID.md` from YouTube, with times in seconds. `read` takes such a NAME, or NAME.record.json for its record, or,
+speech-to-text model, `question_START-ENDs_ID.md` from Gemini,
+`captions_0-ENDs_ID.md` from YouTube, with times in seconds. `read` takes such a NAME, or NAME.record.json for its record, or,
 for a transcript or kept captions, NAME.reply.json for the service's whole
 reply (every word's times, or the caption events). With `--start` and/or
 `--end` (seconds in the video), `read` gives only the part of a timed answer
@@ -195,7 +200,10 @@ text`: `{word?}` is a best reading of a poor sound, `[unclear]` a stretch whose
 sound suggests no word, `[crosstalk]` overlapping voices that cannot be
 followed. Pass those marks on rather than dropping them; unmarked words can
 still be wrong. One that `does not mark doubt reliably` has an `audibility`
-label per segment, which has called crosstalk clear.
+label per segment, which has called crosstalk clear. A saved
+`stills_TIMESs_ID.md` is Gemini's reading of the frames at those times. Its
+small codes and numbers can be wrong without a mark: for one that matters, cut
+the same frames and look.
 
 ## Speech-to-text transcript
 
@@ -287,28 +295,39 @@ the words, and on 61% in a shouting match, where it kept speech that YouTube's
 dropped. Where the two disagreed and the owner listened, neither was clearly
 better; they fail in different ways.
 
-## Gemini
+## Stills
 
-Gemini looks at a clip or at stills for what is visible, such as a board, a
-slide, or what happens on screen. Ask it what is there, and do the reasoning
-yourself. It is reached through OpenRouter, which can refuse Google's models to
-an account (403, "violation of provider Terms Of Service"). Then every Gemini
-request fails the same way: send no more, tell the user, and look in a browser
-if you have one.
+```sh
+python3 "${CLAUDE_SKILL_DIR}/scripts/stills.py" --video-url URL --times 2531,2532
+```
 
-Every answer is saved in the store, and its first stderr line (`answer: PATH`)
-names the file before anything is sent. The answer is also printed; for a copy
-where the user wants one, use `store.py copy`.
+This cuts the frames at those times (seconds from the start of the video,
+decimals allowed) and prints each one's time and file, in time order. Open the
+files with the Read tool and look. They come at the kept resolution, 720p for
+most videos, in a new temporary folder, or in `--folder`. Times past the end of
+the video are refused, and repeated times are cut once.
 
-A question or stills need the whole video, downloaded once and kept in the
-store the first time it is needed, which can take minutes (about 2.5 for a
-78-minute video, 1.3 for a 34-minute one); later requests start at once. Run
-such a first request on a long video in the background.
+- In a 720p frame, text 6 pixels high or more reads almost always right, 5
+  pixels only in part, and 4 hardly at all. Write `?` for a character you
+  cannot make out, and say which readings are uncertain.
+- No model is asked, so it is free and nothing is recorded; the same frames can
+  be cut again in a second. What you found stays only in the chat: when the
+  user wants it kept, write it to a note in the store's `files/`, with the
+  video's ID and the times in it, since `brief` does not list notes.
+- Every picture takes room in the chat, so cut the frames you need, not a
+  whole stretch.
+
+## Downloads and disk
+
+Stills and questions to Gemini need the whole video, downloaded once and kept
+in the store the first time it is needed, which can take minutes (about 2.5 for
+a 78-minute video, 1.3 for a 34-minute one); later ones start at once. Run
+such a first command on a long video in the background.
 
 Kept media use disk until deleted: from 2.4 to 8.6 MB a minute of video so far.
 Before a download, its size is checked against the two disk limits
 (Requirements): kept media in all (`max_media_gb`), and disk left free
-(`min_free_gb`). Over the first, the request stops before downloading
+(`min_free_gb`). Over the first, the command stops before downloading
 and lists the kept videos, least recently used first, with their sizes. Show
 the user that list and ask what to do; never choose for them. They can delete
 media:
@@ -320,54 +339,42 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/store.py" delete --video-only -- VIDEO_ID
 
 The first deletes a video's media, the second only its video stream, keeping
 the audio for transcripts; answers always stay. Or, only if the user agrees,
-send the request again with `--allow-over-media-limit`, which allows that one
+run the command again with `--allow-over-media-limit`, which allows that one
 download over the limit. The free-space limit is never passed. Delete an answer
 only when the user asks: `store.py delete-answer -- VIDEO_ID NAME`. When the
 user is done with a video, offer to delete its media.
 
-For a question about a clip, Gemini gets the clip as video at 360p with its
-sound, so it sees and hears it:
+## Gemini
+
+Gemini watches a clip, with its sound, so ask it what happens on screen, or for
+an overview of what is shown when. Ask it what is there, and do the reasoning
+yourself. It is reached through OpenRouter, which can refuse Google's models to
+an account (403, "violation of provider Terms Of Service"). Then every Gemini
+request fails the same way: send no more, tell the user, and work from stills.
+
+Every answer is saved in the store, and its first stderr line (`answer: PATH`)
+names the file before anything is sent. The answer is also printed; for a copy
+where the user wants one, use `store.py copy`.
+
+The clip goes as video at 360p:
 
 ```sh
 python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
-  --video-url URL --start 120 --end 180 --prompt "What is written on the board?"
+  --video-url URL --start 120 --end 180 --prompt "What is shown on screen, and when does it change?"
 ```
 
-A clip at 360p shows motion and what happens on screen, but reads only large
-text (about 18 pixels high or more in a 720p frame). For anything that needs
-careful looking, such as a slide, code or a number on a board, ask about stills
-instead: the frames at the times you give, at the kept resolution (720p for
-most videos), each labelled with its time in the video:
+It shows motion and what happens on screen, but Gemini reads only large text in
+it (about 18 pixels high or more in a 720p frame). Gemini's times for things
+seen run up to 1 second early: to look at a moment it timed at T, cut stills at
+T and T+1.
 
-```sh
-python3 "${CLAUDE_SKILL_DIR}/scripts/gemini_video.py" \
-  --video-url URL --stills 2531,2532 --prompt "Copy the text on the slide exactly."
-```
-
-- Gemini's times for things seen run up to 1 second early: to look at a
-  moment it timed at T, ask for stills at T and T+1.
-- Text 6 pixels high or more in a 720p frame reads whole; 5 pixels is
-  unreliable, and 4 or less is guesswork. Gemini is asked to write `?` for a
-  character it cannot read, but most misreads at 6-7 pixels are silent swaps of
-  look-alikes (5/S, 9/5, F/P, 8/B) with no `?`. For an isolated code or number
-  that matters, ask two or three times and compare; agreement still does not
-  prove a reading. Words and code in context were read right.
-- `--detail` is `high` by default; `low` saves only a few percent, for many
-  stills of large text. A still costs about 1,300 input tokens at `high`.
-- Thinking defaults to `low` for stills: higher levels cost 3-4 times as much
-  and read no better.
-- Times past the end of the video are refused, and repeated times are sent
-  once. Up to 10 stills go as PNG, more as high-quality JPEG (same tokens).
-- Each still was tested alone in a request; several in one request, with their
-  time labels, have not been checked against single ones yet.
-
-A request identical to one still running in another session (same video, span
-or stills, prompt and settings) waits for it and uses its answer instead of
+A request identical to one still running in another session (same video, span,
+prompt and settings) waits for it and uses its answer instead of
 paying twice. `--repeat` sends it anyway, for a second, independent answer, such
 as when comparing two readings.
 
 The defaults suit a first request: `google/gemini-4-hydrogen`, thinking level
-`medium` (`low` for stills), and no output limit below the model's maximum. Settings exist
+`medium`, and no output limit below the model's maximum. Settings exist
 so that you and the user can learn what each kind of request needs, so change
 them for a reason, tell the user what you changed and why, and put the reason
 in `--note`, which the record keeps:
@@ -425,6 +432,6 @@ the keys are: Requirements). Do not run `claude mcp get youtube`, which prints `
 ## Answering
 
 Cite captions with timestamped YouTube links. Label what came from Gemini or
-the speech-to-text model.
+the speech-to-text model, and what you saw yourself in stills, with their times.
 Separate observation from inference, and say when only part of a video was
 processed.

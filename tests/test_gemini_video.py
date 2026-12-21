@@ -162,10 +162,9 @@ class MainTests(unittest.TestCase):
     def run_main(self, call_gemini, extra=(), mode=("--prompt", "What happens?"), start="0",
                  cut_video={"return_value": b"mp4 clip"}):
         """Run the script, with the key, the kept media and the cuts stood in
-        for; keep its stderr lines, what it printed and its record. start=None leaves out
-        --start and --end, as for stills."""
-        span = [] if start is None else ["--start", start, "--end", "60"]
-        arguments = ["gemini_video.py", "--video-url", "https://youtu.be/DStYkSO4Cc0?t=30", *span, *mode, *extra]
+        for; keep its stderr lines, what it printed and its record."""
+        arguments = ["gemini_video.py", "--video-url", "https://youtu.be/DStYkSO4Cc0?t=30",
+                     "--start", start, "--end", "60", *mode, *extra]
         logged = []
 
         def fetch(video, record, need_video=True, allow_over_limit=False, log=None):
@@ -179,8 +178,6 @@ class MainTests(unittest.TestCase):
                 mock.patch.object(gemini_video.openrouter, "load_key", return_value="the-key"), \
                 mock.patch.object(gemini_video.media, "fetch", side_effect=fetch), \
                 mock.patch.object(gemini_video.media, "cut_video", **cut_video), \
-                mock.patch.object(gemini_video.media, "cut_stills",
-                                  return_value=("image/png", [(2531, b"png 1"), (2532.5, b"png 2")])), \
                 mock.patch.object(gemini_video, "call_gemini", side_effect=call_gemini), \
                 mock.patch.object(gemini_video, "log_to_stderr", logged.append), \
                 mock.patch("builtins.print") as printed:
@@ -233,7 +230,7 @@ class MainTests(unittest.TestCase):
                          r"input 9000 \(video 7000\), thinking 2500, answer 5692, total 17192; cost \$0\.0749$")
 
     def test_incomplete_answer_is_saved_only_as_partial(self):
-        with self.assertRaisesRegex(SystemExit, r"MAX_TOKENS\); use a smaller clip or fewer stills, a lower thinking level or a higher output limit$"):
+        with self.assertRaisesRegex(SystemExit, r"MAX_TOKENS\); use a smaller clip, a lower thinking level or a higher output limit$"):
             self.run_main(self.answering(answer(finish="MAX_TOKENS")))
         saved = self.directory / f"store/video_data/yt-DStYkSO4Cc0/material/question_0-60s_{self.record['id']}.md"
         self.assertFalse(saved.exists())
@@ -320,10 +317,6 @@ class MainTests(unittest.TestCase):
         self.assertEqual(self.fetched, {"need_video": True, "allow_over_limit": False})
         self.assertEqual(self.record["prompt_sha256"], gemini_video.text_hash(
             f"What is on the board?\n\n{gemini_video.TIMES_NOTE}"))
-
-    def test_stills_answers_are_named_by_their_times(self):
-        self.run_main(self.answering(answer()), mode=("--prompt", "Copy it.", "--stills", "2532.5,2531"), start=None)
-        self.assertEqual(self.answers()[0], f"stills_2531-2532.5s_{self.record['id']}.md")
 
     def test_an_incomplete_answer_is_kept_in_the_store_only_as_partial(self):
         with self.assertRaises(SystemExit):
@@ -412,34 +405,7 @@ class MainTests(unittest.TestCase):
         self.assertEqual(self.printed, "A slide at [00:42], the board at [01:35.5]; score 3:2.\n")
         self.assertEqual(self.record["clip"]["times_moved"], 2)
 
-
-    def test_stills_are_sent_labelled_with_their_times_at_low_thinking(self):
-        self.run_main(self.answering(answer("The slide at [42:11] reads: X?Y")), start=None,
-                      mode=("--prompt", "What does the slide say?", "--stills", "2532.5,2531,2532.5"))
-        content = self.sent["messages"][0]["content"]
-        self.assertEqual(content[:4], [
-            {"type": "text", "text": "Still at [42:11]:"},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64,cG5nIDE=", "detail": "high"}},
-            {"type": "text", "text": "Still at [42:12.5]:"},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64,cG5nIDI=", "detail": "high"}},
-        ])
-        self.assertEqual(content[4]["text"], f"What does the slide say?\n\n{gemini_video.STILLS_NOTE}")
-        self.assertEqual(self.sent["reasoning"], {"effort": "low"})
-        record = self.record
-        self.assertEqual((record["mode"], record["thinking_level"]), ("stills", "low"))
-        self.assertEqual(record["stills"], {"asked": [2532.5, 2531.0, 2532.5], "detail": "high",
-                                            "times": [2531, 2532.5], "format": "image/png", "bytes": 10})
-        self.assertNotIn("start", record)
-        self.assertNotIn("clip", record)
-        self.assertIn("thinking low", self.logged[-1])
-
-    def test_stills_can_be_looked_at_with_low_detail_and_another_thinking_level(self):
-        self.run_main(self.answering(answer()), start=None,
-                      mode=("--prompt", "Read it", "--stills", "5", "--detail", "low", "--thinking-level", "medium"))
-        self.assertEqual(self.sent["messages"][0]["content"][1]["image_url"]["detail"], "low")
-        self.assertEqual(self.sent["reasoning"], {"effort": "medium"})
-
-    def test_a_clip_question_keeps_thinking_medium(self):
+    def test_thinking_is_medium_unless_chosen(self):
         self.run_main(self.answering(answer()))
         self.assertEqual(self.sent["reasoning"], {"effort": "medium"})
 
@@ -454,23 +420,13 @@ class ParseArgumentsTests(unittest.TestCase):
 
     def test_wrong_combinations_are_refused_before_any_request(self):
         for arguments, message in [
-            (("--stills", "5"), "the following arguments are required: --prompt"),
+            (("--start", "0", "--end", "60"), "the following arguments are required: --prompt"),
+            (("--prompt", "Q"), "the following arguments are required: --start, --end"),
+            (("--prompt", "Q", "--start", "0", "--end", "60", "--stills", "5"), "unrecognized arguments: --stills"),
             (("--transcript", "--prompt", "Q", "--start", "0", "--end", "60"), "unrecognized arguments: --transcript"),
-            (("--prompt", "Q", "--stills", "5", "--start", "0", "--end", "60"), "instead of --start and --end"),
-            (("--prompt", "Q", "--start", "0", "--end", "60", "--detail", "low"), "--detail is for --stills"),
-            (("--prompt", "Q"), "--start and --end are required, except with --stills"),
             (("--prompt", "Q", "--start", "1", "--end", "0"), "Require 0 <= start < end"),
-            (("--prompt", "Q", "--stills", "5,x"), "not a list of seconds: 5,x"),
-            (("--prompt", "Q", "--stills", "-1"), "times must be 0 or more seconds"),
-            (("--prompt", "Q", "--stills", "5", "--detail", "original"), "invalid choice: 'original'"),
         ]:
             self.assertIn(message, self.refused(*arguments), arguments)
-
-
-class ClockTests(unittest.TestCase):
-    def test_times_read_as_minutes_and_seconds(self):
-        self.assertEqual([gemini_video.clock(t) for t in (0, 5, 2531, 2532.5, 6000.125, 59.999)],
-                         ["00:00", "00:05", "42:11", "42:12.5", "100:00.125", "00:59.999"])
 
 
 class ShiftClipTimesTests(unittest.TestCase):

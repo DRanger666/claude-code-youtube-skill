@@ -42,9 +42,9 @@ asked (the request's ID, a UTC time and 4 random hex digits):
 ```text
 speech_START-ENDs_ID.md           speech-to-text model: a transcript of START to END seconds
 question_START-ENDs_ID.md         Gemini: an answer to a question about that clip
-stills_TIMESs_ID.md               Gemini: an answer about the frames at those times
 captions_0-ENDs_ID.md             YouTube: the video's captions in its spoken language, the whole track
 transcript_START-ENDs_ID.json     Gemini: a transcript of START to END seconds (kept; new ones are speech_)
+stills_TIMESs_ID.md               Gemini: an answer about the frames at those times (kept; no new ones are made)
 ```
 
 The kind at the start of a NAME says which service made it, and this list is
