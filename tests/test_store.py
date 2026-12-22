@@ -306,7 +306,7 @@ class DeleteTests(StoreTest):
         self.assertEqual(store.delete_answer("aaaaaaaaaaa", "a.json"), "Deleted the answer a.json of aaaaaaaaaaa")
         self.assertEqual(sorted(path.name for path in store.material_folder("aaaaaaaaaaa").iterdir()),
                          ["b.json", "b.json.record.json"])
-        with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named a.json$"):
+        with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named a.json; it has, closest first: b.json[.] "):
             store.delete_answer("aaaaaaaaaaa", "a.json")
 
     def test_an_answer_its_record_and_its_reply_are_read_by_name(self):
@@ -412,7 +412,7 @@ class CopyTests(StoreTest):
             store.copy("aaaaaaaaaaa", "a.md", self.root / "elsewhere.md")
         store.copy("aaaaaaaaaaa", "a.md", store.files_folder() / "Talks" / "a.md")
         self.assertEqual((store.files_folder() / "Talks" / "a.md").read_text(), "new\n")
-        with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named b.md$"):
+        with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named b.md; it has, closest first: a.md[.] "):
             store.copy("aaaaaaaaaaa", "b.md", self.root.parent / "b.md")
 
     def test_the_copy_command(self):
@@ -459,8 +459,30 @@ class NotStoredTests(StoreTest):
 
     def test_a_stored_video_without_the_answer_says_so(self):
         self.answer("aaaaaaaaaaa", "a.json")
-        with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named b.json$"):
+        with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named b.json; it has, closest first: a.json[.] "):
             store.read("aaaaaaaaaaa", "b.json")
+
+    def test_a_name_without_its_ending_is_answered_with_the_closest_name_first(self):
+        folder = store.material_folder("aaaaaaaaaaa")
+        for name in ("captions_0-900s_20261222T081948Z-ca53.md", "speech_0-60s_20261222T082233Z-8d3c.md",
+                     "speech_60-90s_20261205T124243Z-ea62.md"):
+            self.answer("aaaaaaaaaaa", name)
+        store.write_json(folder / "question_0-60s_20261201T000000Z-0000.md.running", {"pid": os.getpid()})
+        for ending in (".record.json", ".reply.json", ""):
+            with self.subTest(ending=ending), self.assertRaises(store.StoreError) as refused:
+                store.read("aaaaaaaaaaa", f"speech_0-60s_20261222T082233Z-8d3c{ending}")
+            said = str(refused.exception)
+            self.assertTrue(said.startswith(f"aaaaaaaaaaa has no answer named speech_0-60s_20261222T082233Z-8d3c{ending}; "
+                                            "it has, closest first: speech_0-60s_20261222T082233Z-8d3c.md, "), said)
+            self.assertTrue(said.endswith(". Give the whole name, ending included; its record or whole reply is that "
+                                          "name followed by .record.json or .reply.json"), said)
+            self.assertIn("question_0-60s_20261201T000000Z-0000.md [running]", said)
+            self.assertIn("captions_0-900s_20261222T081948Z-ca53.md", said)
+
+    def test_a_stored_video_without_any_answer_says_so(self):
+        store.material_folder("aaaaaaaaaaa").mkdir(parents=True)
+        with self.assertRaisesRegex(store.StoreError, "^aaaaaaaaaaa has no answer named a.md; it has no saved answers$"):
+            store.read("aaaaaaaaaaa", "a.md")
 
     def test_the_commands_say_so_too(self):
         self.assertEqual(self.run_command("show", "--", "aaaaaaaaaaa")[:2],

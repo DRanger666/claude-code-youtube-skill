@@ -22,6 +22,7 @@ allow this one download over it. The second is never passed.
 
 import argparse
 import contextlib
+import difflib
 import fcntl
 import json
 import os
@@ -529,8 +530,22 @@ def answer_path(video, name):
         raise StoreError(f"Not an answer name: {name!r}")
     path = material_folder(stored(video)) / name
     if not path.is_file():
-        raise StoreError(f"{video} has no answer named {name}")
+        raise StoreError(f"{video} has no answer named {name}; {names_there(video, name)}")
     return path
+
+
+def names_there(video, asked):
+    """For a refused name: the names there are, the closest to it first, since
+    one letter off, or a missing ".md", is an easy slip in names this long."""
+    for suffix in (RECORD, REPLY):
+        asked = asked.removesuffix(suffix)
+    found = sorted(answers(video), reverse=True,
+                   key=lambda answer: difflib.SequenceMatcher(None, asked, answer[0], autojunk=False).ratio())
+    names = [name if state == "ok" else f"{name} [{state}]" for name, _, state in found]
+    if not names:
+        return "it has no saved answers"
+    return (f"it has, closest first: {', '.join(names)}. Give the whole name, ending included; its record or whole reply is that "
+            f"name followed by {RECORD} or {REPLY}")
 
 
 def read(video, name, start=None, end=None):

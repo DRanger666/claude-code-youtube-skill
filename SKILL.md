@@ -173,25 +173,27 @@ span, its state when not ok, and the kept media. `show` lists each answer with
 its span, settings, date and, for a request that reached a model, how long it
 took, how it ended and its cost: `speech_START-ENDs_ID.md` from the
 speech-to-text model, `question_START-ENDs_ID.md` from Gemini,
-`captions_0-ENDs_ID.md` from YouTube, with times in seconds. `read` takes such a NAME, or NAME.record.json for its record, or,
-for a transcript or kept captions, NAME.reply.json for the service's whole
-reply (every word's times, or the caption events). With `--start` and/or
-`--end` (seconds in the video), `read` gives only the part of a timed answer
-in that span: a transcript's or captions' lines, a Gemini transcript's
-segments, a reply's words or caption events; questions, stills and records
-have no times and are read whole. Read a long transcript, and any reply, by
-span: a whole one can run past what a command's output shows. The store keeps one copy of each; when the user wants a copy of an
-answer, `copy` puts one in the file they name, by default in the store's
-`files/` folder (`~/YouTube_store/files/`, beside `video_data/`), or outside
-the store if they name a place there (with `--overwrite` to replace a file);
-nothing else makes copies. `files/` is the user's folder, shared with
-claude.ai: notes or summaries the user asks you to keep go there too, and
-files they put there are theirs to point you to. Never delete anything in
-it. `read` with `NAME.record.json`
-gives the full record, the prompt included. If an answer covers what you need,
-read it and send no request. A `partial` answer was cut off and a `failed` one
-has only its record; do not rely on either. A `running` request is still going:
-wait for it rather than sending it again.
+`captions_0-ENDs_ID.md` from YouTube, with times in seconds. `read` takes such
+a NAME, whole, with its `.md`; or NAME.record.json for its record; or, for a
+transcript or kept captions, NAME.reply.json for the service's whole reply
+(every word's times, or the caption events), so
+`speech_0-60s_ID.md.reply.json`. With `--start` and/or `--end` (seconds in the
+video), `read` gives only the part of a timed answer in that span: a
+transcript's or captions' lines, a Gemini transcript's segments, a reply's
+words or caption events; questions, stills and records have no times and are
+read whole. Read a long transcript, and any reply, by span: a whole one can run
+past what a command's output shows. The store keeps one copy of each; when the
+user wants a copy of an answer, `copy` puts one in the file they name, by
+default in the store's `files/` folder (`~/YouTube_store/files/`, beside
+`video_data/`), or outside the store if they name a place there (with
+`--overwrite` to replace a file); nothing else makes copies. `files/` is the
+user's folder, shared with claude.ai: notes or summaries the user asks you to
+keep go there too, and files they put there are theirs to point you to. Never
+delete anything in it. `read` with `NAME.record.json` gives the full record,
+the prompt included. If an answer covers what you need, read it and send no
+request. A `partial` answer was cut off and a `failed` one has only its record;
+do not rely on either. A `running` request is still going: wait for it rather
+than sending it again.
 
 A saved `transcript_START-ENDs_ID.json` is a transcript of a clip by Gemini,
 which new transcripts do not use. Read it like any other saved answer, and tell
