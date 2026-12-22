@@ -105,7 +105,9 @@ node "${CLAUDE_SKILL_DIR}/scripts/youtube_video.mjs" captions VIDEO --start 60 -
 
 They come as paragraphs, each starting with a timestamped link to cite. They
 are always in the spoken language, never a translation: if the user wants
-another language, translate them yourself. The first read of a video's
+another language, translate them yourself. In automatic captions `>>` means
+that YouTube noticed a change of speaker: it never says who, and it can miss a
+change or put one inside a person's sentence. The first read of a video's
 captions keeps the whole track in the store (`captions_0-ENDs_ID.md`), and
 later reads come from there without asking YouTube; the header says which,
 and when they were read from YouTube. A video without captions keeps

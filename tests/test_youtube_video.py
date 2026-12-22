@@ -612,6 +612,27 @@ class FormatTranscriptTests(unittest.TestCase):
             f"[01:02]({url}&t=62s) second line\n",
         )
 
+    def test_shows_a_change_of_speaker_that_the_text_leaves_out(self):
+        # Seen in yCGjhALiOv4 at 4:27:21: a second person's words read as part
+        # of the first one's sentence.
+        events = [
+            {"tStartMs": 0, "segs": [{"utf8": "to ye log"}]},
+            {"tStartMs": 1000, "segs": [{"utf8": "sir", "isSpeakerChange": 1}, {"utf8": " ek"}]},
+            {"tStartMs": 2000, "segs": [{"utf8": "bahut", "isSpeakerChange": 1}, {"utf8": " time se"}]},
+        ]
+        text = call("formatTranscript", "Title", "abc", "Hindi (auto-generated)", events)
+        self.assertIn("to ye log >> sir ek >> bahut time se\n", text)
+        self.assertIn("they are added as >>", text)
+
+    def test_does_not_repeat_a_change_of_speaker_the_text_shows(self):
+        events = [
+            {"tStartMs": 0, "segs": [{"utf8": ">> Yeah.", "isSpeakerChange": 1}]},
+            {"tStartMs": 1000, "segs": [{"utf8": "\n", "isSpeakerChange": 1}]},
+        ]
+        text = call("formatTranscript", "Title", "abc", "English (auto-generated)", events)
+        self.assertTrue(text.endswith("&t=0s) >> Yeah.\n"), text)
+        self.assertNotIn("added as", text)
+
 
 if __name__ == "__main__":
     unittest.main()

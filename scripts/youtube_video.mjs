@@ -66,11 +66,19 @@ export function spokenLanguageTrack(tracks, audioFormats) {
   return matches.find((track) => track.kind !== 'asr') ?? matches[0];
 }
 
-const eventText = (event) => (event.segs ?? []).map((seg) => seg.utf8 ?? '').join('').replace(/\s+/g, ' ').trim();
+// YouTube marks a change of speaker on the segment that starts the new turn. In
+// some tracks its text says so too, with >>; in others (a Hindi one with 2,059
+// marks) only the mark does, so >> is added there.
+const unshownChange = (seg) => Boolean(seg.isSpeakerChange) && /\S/.test(seg.utf8 ?? '') && !/^\s*>>/.test(seg.utf8);
+const segmentText = (seg) => (unshownChange(seg) ? ` >> ${seg.utf8}` : seg.utf8 ?? '');
+const eventText = (event) => (event.segs ?? []).map(segmentText).join('').replace(/\s+/g, ' ').trim();
 
 export function formatTranscript(title, id, trackName, events, notes = []) {
   const url = watchUrl(id);
-  const lines = [`# ${title}`, '', `- Video: ${url}`, `- Captions: ${trackName}, unedited`, ...notes.map((note) => `- ${note}`), ''];
+  const added = events.some((event) => (event.segs ?? []).some(unshownChange))
+    ? ['YouTube marks changes of speaker here without showing them in its text; they are added as >>'] : [];
+  const lines = [`# ${title}`, '', `- Video: ${url}`, `- Captions: ${trackName}, unedited`,
+    ...[...added, ...notes].map((note) => `- ${note}`), ''];
   let start = null;
   let words = [];
   const flush = () => {
