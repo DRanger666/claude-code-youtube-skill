@@ -1,62 +1,28 @@
 ---
 name: work-with-youtube
 description: Search YouTube for videos, channels and playlists, and work with YouTube videos, using the video's captions first, saved answers second, and something new (a speech-to-text transcript, still frames to look at, or Gemini) only for what is still missing. Use for requests to find videos or channels on YouTube, see what a channel posted, or inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
-compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send sound and clips to models through OpenRouter, search with Google's YouTube Data API, read keys from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store. Everything it needs and writes is listed under Requirements in this file.
+compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send sound and clips to models through OpenRouter, search with Google's YouTube Data API, read keys from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store.
 ---
 
 # Work with YouTube
 
 ## Requirements
 
-Everything this skill needs, and everything it writes, is listed here and only
-here; the web connector runs the same scripts on the same computer, so the same
-holds for it. Change this list whenever the skill's needs change.
+This skill runs in Claude Code on the user's own Linux computer. It cannot run
+on claude.ai, through the API or in a sandbox, which lack the following:
 
-- **Where:** Claude Code on the user's own computer, running Linux. Not
-  claude.ai, the API, or any sandbox, which lack the programs, the keys and a
-  lasting home folder. The store needs a case-sensitive file system (IDs that
-  differ only in case are different videos) and uses `flock` locks.
-- **Programs:** `python3` 3.9 or later, standard library only; `yt-dlp` with
-  its JavaScript challenge solvers (`yt-dlp[default]`), installed with `uv
-  tool`, and `uv` itself, which upgrades yt-dlp when a download fails; `node`
-  24 or later on the PATH, which yt-dlp uses for YouTube's challenges and
-  which runs `scripts/youtube_video.mjs`; the youtubei.js library that script
-  uses, pinned in `scripts/package.json` and installed beside it with `npm
-  ci`; `ffmpeg` and `ffprobe`.
-- **Network:** YouTube, for downloads, for a video's details and captions
-  (`scripts/youtube_video.mjs`); Google's YouTube Data API, for searching
-  (`scripts/search.py`); OpenRouter, for Gemini and for
-  the speech-to-text model.
-- **Keys and accounts:** an OpenRouter key in
-  `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/openrouter.env` (mode `0600`),
-  or `OPENROUTER_API_KEY` in the environment. Every request to OpenRouter is
-  paid, Gemini's and the speech-to-text model's, and OpenRouter refuses video
-  while the balance is below $1.00. For searching: a YouTube Data API key,
-  free, in `secrets/youtube.env` beside it (mode `0600`), or
-  `YOUTUBE_API_KEY` in the environment.
-- **What it writes:**
-  - the store, `~/YouTube_store` (or `$YOUTUBE_STORE`), made on first use with
-    its `README.md` (the layout, rewritten when the skill's copy,
-    `scripts/STORE_README.md`, changes) and `settings.json`;
-  - in the store, each video's media and every answer, from Gemini or the
-    speech-to-text model, and its record; a line for every request to Gemini,
-    to the speech-to-text model and to YouTube; each video's captions, read
-    from YouTube once; YouTube's whole reply to each request that was not
-    ok; the YouTube session, shared with the web connector;
-  - clips in the system's temporary folder, deleted after each request;
-    stills in a new folder there for each command, left for the system to
-    clear, or in the folder the command names;
-  - only where the user asks: a copy of an answer (`store.py copy`), or
-    notes you write for the user, in the store's `files/` unless they name
-    another place;
-  - at install only, `scripts/node_modules` in the installed skill.
-- **Disk:** kept media up to `max_media_gb` in the store's `settings.json`
-  (5 GB by default); a download never leaves less than `min_free_gb` free
-  (5 GB by default).
+- **Programs:** `python3`, `node`, `yt-dlp`, `uv`, `ffmpeg` and `ffprobe`, and
+  the youtubei.js library in `scripts/node_modules`.
+- **Keys,** in `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/` or in the
+  environment: `openrouter.env` (`OPENROUTER_API_KEY`) for transcripts and
+  Gemini, where every request is paid; `youtube.env` (`YOUTUBE_API_KEY`) for
+  searching and for views and likes, free. Captions and stills need no key.
+- **The store,** `~/YouTube_store` (or `$YOUTUBE_STORE`), made on first use.
 
-If any of this is missing, as in a sandbox, do not run the scripts: tell the
-user that this skill needs Claude Code on their own computer, and what is
-missing.
+If something is missing, do not run the scripts or work around it: tell the user
+what is missing. The skill's
+[README](https://github.com/DRanger666/claude-code-youtube-skill#requirements)
+says how to install the programs and get the keys.
 
 ## Finding videos: search
 
@@ -345,9 +311,9 @@ a 78-minute video, 1.3 for a 34-minute one); later ones start at once. Run
 such a first command on a long video in the background.
 
 Kept media use disk until deleted: from 2.4 to 8.6 MB a minute of video so far.
-Before a download, its size is checked against the two disk limits
-(Requirements): kept media in all (`max_media_gb`), and disk left free
-(`min_free_gb`). Over the first, the command stops before downloading
+Before a download, its size is checked against two limits in the store's
+`settings.json`: kept media in all (`max_media_gb`, 5 GB by default), and disk
+left free (`min_free_gb`, 5 GB by default). Over the first, the command stops before downloading
 and lists the kept videos, least recently used first, with their sizes. Show
 the user that list and ask what to do; never choose for them. They can delete
 media:
@@ -417,8 +383,8 @@ overloaded or rate limited (429, 503) or unreachable, the script retries,
 waiting about 75 seconds in all between tries; since each refusal can take a
 minute, this can last several minutes. If it then reports "Gemini overloaded",
 try again a few minutes later. "OpenRouter balance too low" means the user must
-top up their OpenRouter balance (see Requirements); other errors repeat, so
-change the request. An error with "[OpenRouter's details: ...]" gives
+top up their OpenRouter balance (OpenRouter refuses video below $1.00, whatever
+the request costs); other errors repeat, so change the request. An error with "[OpenRouter's details: ...]" gives
 what OpenRouter said about the failure, such as which provider refused; pass
 it on to the user.
 

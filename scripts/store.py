@@ -9,7 +9,7 @@ $YOUTUBE_STORE.
 Video IDs are 11 characters from A-Z a-z 0-9 _ -, checked before any path is
 made from one. Folders get the yt- prefix, so no name starts with "-". IDs
 that differ only by case are different videos, so the store needs a
-case-sensitive file system (SKILL.md, Requirements).
+case-sensitive file system (README.md, Requirements).
 
 Before a download, the video's size, as YouTube gives it for the chosen
 streams (or, if it gives none, an estimate from the length at a high rate),

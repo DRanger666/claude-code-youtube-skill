@@ -31,18 +31,46 @@ The skill and the connector are one project.
 
 ## Requirements
 
-The skill is for Claude Code on your own Linux computer. Everything it needs
-(programs, network, keys) and everything it writes on the computer is listed in
-one place, the Requirements section of [`SKILL.md`](SKILL.md#requirements),
-which Claude reads too; the web connector, which runs the same scripts, needs
-the same. `SKILL.md` also declares this in its `compatibility` field, from the
-[Agent Skills specification](https://agentskills.io/specification), for other
-places that load skills; Claude Code ignores that field.
+The skill runs in Claude Code on your own Linux computer. It uses no MCP
+server. Each part needs only the programs and the key in its row:
+
+| To | Programs | Key |
+|---|---|---|
+| read captions and video details | Node.js | none |
+| search YouTube, look up views and likes | Python | YouTube Data API, free |
+| read or manage what is saved | Python | none |
+| cut still frames | Python, Node.js, yt-dlp, uv, ffmpeg | none |
+| transcribe speech | the same | OpenRouter, paid |
+| ask Gemini about a clip | the same | OpenRouter, paid; the account must have access to Google's models |
+
+- **Python** 3.9 or later, with no packages. Searching also reads the system's
+  time zone database (`tzdata`), which most systems have.
+- **Node.js** 24 or later, as `node` on the PATH. It runs
+  `scripts/youtube_video.mjs`, and yt-dlp uses it for YouTube's JavaScript
+  challenges. Its `npm` installs the skill's one library,
+  [youtubei.js](https://github.com/LuanRT/YouTube.js).
+- **[yt-dlp](https://github.com/yt-dlp/yt-dlp)** with its challenge solvers
+  (`yt-dlp[default]`), installed with [uv](https://docs.astral.sh/uv/), which
+  also upgrades it when a download fails.
+- **ffmpeg**, with `ffprobe`.
+- **Network access** to YouTube, to Google's API for searching, and to
+  OpenRouter for transcripts and Gemini.
+- **Disk:** up to 5 GB of kept video and audio, and at least 5 GB left free, by
+  default; both limits are in the store's `settings.json`. The file system must
+  be case-sensitive, since video IDs that differ only in case are different
+  videos.
+
+[Keys](#keys) says how to get the two keys and where they go.
+
+The skill writes to its store, `~/YouTube_store` (see [The store](#the-store)),
+and to the system's temporary folder: clips, deleted after each request, and
+still frames, left for the system to clear. It changes nothing in Claude Code's
+own settings.
 
 ## Install
 
-First whichever programs from Requirements are missing; for
-[yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg:
+Install the programs that are missing. For yt-dlp and ffmpeg on Debian or
+Ubuntu:
 
 ```sh
 uv tool install 'yt-dlp[default]'   # its own environment; the command goes in ~/.local/bin
@@ -60,10 +88,9 @@ cp -R SKILL.md scripts "$skill/"
 npm ci --prefix "$skill/scripts" --no-audit --no-fund
 ```
 
-`npm ci` installs the one library `scripts/youtube_video.mjs` uses,
-[youtubei.js](https://github.com/LuanRT/YouTube.js), at the exact versions in
+`npm ci` installs youtubei.js at the exact versions in
 `scripts/package-lock.json`, in `scripts/node_modules` of the installed skill.
-The script asks YouTube for a video's details and captions with it.
+Then add the keys for the parts you want to use.
 
 ## Keys
 
@@ -90,8 +117,8 @@ API v3" for a project and create an API key. It goes in
 YOUTUBE_API_KEY=...
 ```
 
-Without it only searching stops; captions, transcripts, stills and questions
-do not use it.
+Without it, searching and looking up views and likes do not work; captions,
+transcripts, stills and questions do not use it.
 
 ## Searching YouTube
 

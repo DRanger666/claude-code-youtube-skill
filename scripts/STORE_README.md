@@ -133,5 +133,5 @@ python3 store.py delete-answer -- VIDEO_ID NAME   delete one answer and its reco
 An ID goes after `--`, since one can start with `-`. `copy` is the one way
 to give you a copy of an answer: the store keeps its own, and the copy is
 yours, in `files/` unless you want it elsewhere (`--overwrite` replaces an
-existing FILE). What the skill needs on
-this computer is listed under Requirements in its `SKILL.md`.
+existing FILE). What the skill needs is listed in its
+[README](https://github.com/DRanger666/claude-code-youtube-skill#requirements).

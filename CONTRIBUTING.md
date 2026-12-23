@@ -3,11 +3,16 @@
 Keep this simple. Add code only for a need that has actually come up, and prefer
 removing code to guarding it.
 
-- `SKILL.md` is the workflow, `scripts/` is the behavior, `tests/` checks it.
+- `README.md` is for people: what the skill needs, how to install it, and why it
+  works as it does. `SKILL.md` is for Claude while it works. `scripts/` is the
+  behavior, and `tests/` checks it.
+- A new program, key or folder goes in the README's Requirements, and in
+  `SKILL.md` only as far as Claude has to know it.
 - Never commit keys, downloaded data, or generated responses.
 - The [web connector](https://github.com/DRanger666/claude-web-youtube-connector)
-  runs the installed `scripts/gemini_video.py`, `scripts/transcribe.py` and
-  `scripts/store.py`, and imports `scripts/youtube_video.mjs`, so their
+  runs the installed `scripts/search.py`, `scripts/stills.py`,
+  `scripts/transcribe.py`, `scripts/gemini_video.py` and `scripts/store.py`, and
+  imports `scripts/youtube_video.mjs`, so their
   interfaces are shared with it: the scripts' options, the request scripts'
   stderr (`answer: PATH` first, attempt lines, a summary line starting
   `request `, the error last), and the functions `youtube_video.mjs` exports.
