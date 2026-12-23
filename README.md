@@ -65,30 +65,6 @@ npm ci --prefix "$skill/scripts" --no-audit --no-fund
 `scripts/package-lock.json`, in `scripts/node_modules` of the installed skill.
 The script asks YouTube for a video's details and captions with it.
 
-### Optional: the YouTube MCP server
-
-For reading a video's comments, which the skill's own scripts do not do, it can
-use a [YouTube MCP server](https://github.com/coyaSONG/youtube-mcp-server):
-
-```sh
-sh "$skill/scripts/setup_youtube_mcp.sh"
-```
-
-It installs the pinned server (version 1.2.0, commit `06d5e7a`, Node v24.14.0)
-under `~/.claude/mcp-servers/youtube` and registers it at user scope. Exit and
-resume the session to load it. Its `YOUTUBE_API_KEY` goes in the `env` block of
-the `youtube` server in `~/.claude.json`; edit the file directly, because
-`claude mcp add --env` would put the key in a command line.
-
-The skill reads no captions through this server. Its
-caption tools pick the track in their own way: with no language a dubbed
-video's track can come back in another language, and with a language that has
-no track YouTube's machine translation comes back, unmarked. They
-also take a reply from YouTube that lacks the video, as when YouTube asks the
-client to sign in, for a video without captions, which sends Claude to pay
-for a transcript the captions would have given. The skill's `scripts/youtube_video.mjs` fixes both, so
-captions come from it alone, in Claude Code and in the web connector alike.
-
 ## Keys
 
 Gemini and the speech-to-text model are both reached through
@@ -132,11 +108,11 @@ YouTube only to the video's owner.
   exact dates, country and language.
 - **100 searches a day,** Google's default for every project, however many
   results each asks for (up to 50). When they are used up, Google refuses, and
-  the script says when they return. So that this does not come as a surprise in
-  the middle of something, every result ends with how many are left, and from
-  20 down it asks Claude to tell the user. Google does not report the number, so
-  the script counts its own searches in `youtube-searches.json`, at the top of
-  the store; those the MCP server makes with the same key are missing from it.
+  the script says when they return. To give warning before that, every search
+  ends with how many are left, and from 20 down it asks Claude to tell the user.
+  Google does not report the number, so the script counts its own searches in
+  `youtube-searches.json`, at the top of the store; searches that other programs
+  make with the same key are not counted.
 - **No results are saved.** They go out of date, and the store is arranged by
   video, not by topic.
 - **A channel's newest videos come from its upload list,** which is complete
@@ -146,8 +122,22 @@ YouTube only to the video's owner.
 - **No word on captions.** The API calls a video with automatic captions
   captionless. Which captions a video has is read from its own tracks, by
   `scripts/youtube_video.mjs`.
+- **Comments are counted, not read.** Reading them is not built.
 
-The measurements are in the experiments, `2026-12-24-youtube-search`.
+Evidence: `2026-12-24-youtube-search`.
+
+## Captions
+
+Captions come from the skill's own script, `scripts/youtube_video.mjs`, not from
+an existing YouTube MCP server. The server tried,
+[youtube-mcp-server](https://github.com/coyaSONG/youtube-mcp-server) 1.2.0,
+chooses the caption track differently: with no language given, a dubbed video's
+track can come back in another language, and with a language that has no track,
+YouTube's machine translation comes back, unmarked. It also takes a reply from
+YouTube that lacks the video, as when YouTube asks the client to sign in, for a
+video without captions, which would lead Claude to pay for a transcript that the
+captions already give. The script handles both cases, for Claude Code and for
+the web connector.
 
 ## One route: OpenRouter, pinned to Google AI Studio
 

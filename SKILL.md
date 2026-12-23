@@ -22,12 +22,10 @@ holds for it. Change this list whenever the skill's needs change.
   24 or later on the PATH, which yt-dlp uses for YouTube's challenges and
   which runs `scripts/youtube_video.mjs`; the youtubei.js library that script
   uses, pinned in `scripts/package.json` and installed beside it with `npm
-  ci`; `ffmpeg` and `ffprobe`. Optional: the YouTube MCP server, which
-  `scripts/setup_youtube_mcp.sh` installs with its own Node and registers in
-  Claude Code, for comments; the skill reads no captions through it.
+  ci`; `ffmpeg` and `ffprobe`.
 - **Network:** YouTube, for downloads, for a video's details and captions
   (`scripts/youtube_video.mjs`); Google's YouTube Data API, for searching
-  (`scripts/search.py`) and for the MCP server; OpenRouter, for Gemini and for
+  (`scripts/search.py`); OpenRouter, for Gemini and for
   the speech-to-text model.
 - **Keys and accounts:** an OpenRouter key in
   `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/openrouter.env` (mode `0600`),
@@ -35,8 +33,7 @@ holds for it. Change this list whenever the skill's needs change.
   paid, Gemini's and the speech-to-text model's, and OpenRouter refuses video
   while the balance is below $1.00. For searching: a YouTube Data API key,
   free, in `secrets/youtube.env` beside it (mode `0600`), or
-  `YOUTUBE_API_KEY` in the environment. The optional MCP server reads its own
-  copy, in the `youtube` server's `env` in `~/.claude.json`.
+  `YOUTUBE_API_KEY` in the environment.
 - **What it writes:**
   - the store, `~/YouTube_store` (or `$YOUTUBE_STORE`), made on first use with
     its `README.md` (the layout, rewritten when the skill's copy,
@@ -52,9 +49,7 @@ holds for it. Change this list whenever the skill's needs change.
   - only where the user asks: a copy of an answer (`store.py copy`), or
     notes you write for the user, in the store's `files/` unless they name
     another place;
-  - at install only, `scripts/node_modules` in the installed skill;
-  - at setup of the optional MCP server only, `~/.claude/mcp-servers/youtube`
-    and the `youtube` entry in `~/.claude.json`.
+  - at install only, `scripts/node_modules` in the installed skill.
 - **Disk:** kept media up to `max_media_gb` in the store's `settings.json`
   (5 GB by default); a download never leaves less than `min_free_gb` free
   (5 GB by default).
@@ -88,8 +83,9 @@ every option. By what the user wants:
   with their links, up to 50, and nothing else. It takes no search. The numbers
   are of that moment; give the date with them.
 
-Google gives 100 searches a day, shared with the MCP server's, and a further
-page (`--page`) is another one; ask for more results at once with `--count`, up
+The comments themselves cannot be read, only counted.
+
+Google gives 100 searches a day, and a further page (`--page`) is another one; ask for more results at once with `--count`, up
 to 50, rather than for pages. The last line of every result says how many are
 left; when it says they are running low, tell the user, and keep the rest for
 what matters most to them. Results are not saved anywhere: tell the user the
@@ -173,21 +169,6 @@ Tell these answers apart:
   captions exist, ask the user whether to use them instead.
 - "No captions from S to E seconds" means that range lies outside the
   captions; the message says where they are.
-
-
-Do not read captions through the YouTube MCP server's tools
-(`get-video-transcript`, `enhanced-transcript`, `get-key-moments`,
-`get-segmented-transcript`, `research-video`, `research-videos`): they choose
-the caption track differently, can return a dubbed track or a machine
-translation, and report "no caption tracks" when YouTube's reply lacks the
-video. If the server is set up, use it only for what the skill does not do:
-comments. Setting it up is optional and changes the user's Claude Code
-configuration, so do it only with the user's permission, then ask them to exit
-and resume the session:
-
-```sh
-sh "${CLAUDE_SKILL_DIR}/scripts/setup_youtube_mcp.sh"
-```
 
 ## Saved answers: the store
 
@@ -464,9 +445,7 @@ succeeded.
 
 ## Keys
 
-Never display, log, or commit a key, and never ask the user to paste one (where
-the keys are: Requirements). Do not run `claude mcp get youtube`, which prints `YOUTUBE_API_KEY`; use
-`claude mcp list`.
+Never display, log, or commit a key, and never ask the user to paste one.
 
 ## Answering
 

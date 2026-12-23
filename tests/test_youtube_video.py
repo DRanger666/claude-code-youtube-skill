@@ -533,7 +533,7 @@ await captions('talkTalkTa1', 0, 30, { caller: 'connector' });
 
 
 class LibraryTests(unittest.TestCase):
-    """The script uses the skill's own youtubei.js, never the MCP server's."""
+    """The script uses the skill's own youtubei.js."""
 
     def test_the_library_is_pinned_exactly_and_the_lock_file_agrees(self):
         package = json.loads((SCRIPT.parent / "package.json").read_text(encoding="utf-8"))
@@ -543,9 +543,6 @@ class LibraryTests(unittest.TestCase):
         self.assertRegex(version, r"^\d+\.\d+\.\d+$")
         self.assertEqual(lock["packages"]["node_modules/youtubei.js"]["version"], version)
         self.assertEqual(lock["packages"][""]["dependencies"], package["dependencies"])
-
-    def test_the_script_does_not_reach_into_the_mcp_server(self):
-        self.assertNotIn("mcp-servers", SCRIPT.read_text(encoding="utf-8"))
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_without_its_library_the_script_says_how_to_install_it(self):
