@@ -120,6 +120,41 @@ YOUTUBE_API_KEY=...
 Without it, searching and looking up views and likes do not work; captions,
 transcripts, stills and questions do not use it.
 
+## Versions and updates
+
+What the skill depends on is held in two opposite ways, by how it fails:
+
+| | Version | Updated |
+|---|---|---|
+| youtubei.js, and the three packages it brings | locked exactly, in [`scripts/package.json`](scripts/package.json) and [`package-lock.json`](scripts/package-lock.json) | by hand |
+| yt-dlp, with its challenge solvers | the newest, not locked | by the skill, when a download fails |
+| Python, Node.js, ffmpeg, uv | the minimum under [Requirements](#requirements); tested with ffmpeg 6.1 | with the system |
+| the models, and Google's YouTube Data API (v3) | named in the scripts | by hand |
+
+- **youtubei.js is locked** because the script reads particular fields of its
+  replies, and a new version can rename or move them, which could give wrong
+  results rather than an error. Update it when captions or details fail for
+  videos that have them, since YouTube's changes reach it too, and otherwise at
+  a quiet time, one version at a time. Its major versions change the interface.
+- **yt-dlp is not locked** because YouTube's changes regularly break older
+  versions, and a failed download is plain to see. The skill then runs
+  `uv tool upgrade yt-dlp` and tries once more, and the request's record names
+  the old and the new version.
+- **A model** is changed only after a comparison in the experiments, or when
+  OpenRouter withdraws it. The scripts' `MODEL` names it.
+
+To see whether a newer youtubei.js or a security notice exists, and to move to a
+version:
+
+```sh
+npm outdated --prefix scripts
+npm audit --prefix scripts
+npm install --prefix scripts --save-exact youtubei.js@VERSION
+```
+
+Then run the tests, read the details and the captions of a few videos with the
+script itself, commit the change alone, and install the skill again.
+
 ## Searching YouTube
 
 `scripts/search.py` finds videos, channels and playlists by words, across
