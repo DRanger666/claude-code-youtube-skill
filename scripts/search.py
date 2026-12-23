@@ -20,7 +20,7 @@ length, views, likes, comments.
 The results go to stdout and nowhere else, because they go out of date and the
 store holds videos, not topics. Only the day's number of searches is kept, in
 youtube-searches.json at the top of the store, since Google does not report it:
-the last line says how many are left, so that a day's work does not end without
+a search's or a listing's last line says how many are left, so that a day's work does not end without
 warning. It counts this script's searches; Google counts every program's that
 uses the key.
 
@@ -390,7 +390,7 @@ def shown(heading, entries, following):
     text = f"{heading}: {len(entries)} shown\n\n" + "\n\n".join(f"{number}. {one}" for number, one in enumerate(entries.values(), 1))
     if not entries:
         text = f"{heading}: nothing found"
-    return text + (f"\n\nMore: the same request with page {following}" if following else "") + f"\n\n{searches_left()}"
+    return text + (f"\n\nMore: the same request with page {following}" if following else "")
 
 
 def parse_arguments():
@@ -437,7 +437,9 @@ def parse_arguments():
 def main():
     args = parse_arguments()
     try:
-        print(shown(*results(load_key(), args)))
+        text = shown(*results(load_key(), args))
+        # The day's searches mean nothing to someone looking up given videos.
+        print(text if args.videos else f"{text}\n\n{searches_left()}")
     except SearchError as error:
         sys.exit(str(error))
 

@@ -285,7 +285,7 @@ class LookUpTests(SearchCase):
         self.assertEqual([(method, asked["id"]) for method, asked in self.youtube.asked], [("videos", "bbbbbbbbbbb,aaaaaaaaaaa")])
         self.assertTrue(text.startswith("Videos asked for: 2 shown\n\n1. Title bbbbbbbbbbb\n"), text)
         self.assertIn("| 14 min 4 s | 12 views | 1 like | 5 comments", text)
-        self.assertIn("Searches left today: 100 of 100", text)
+        self.assertNotIn("earches", text)
 
     def test_the_connector_gives_the_option_once_for_each_video(self):
         # An ID can begin with a hyphen, so it is joined to the option with =.
