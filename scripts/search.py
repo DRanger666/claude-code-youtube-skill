@@ -93,41 +93,53 @@ def load_key():
     raise SearchError(f"Missing {KEY_NAME} in {path}")
 
 
-def quota_day(now=None):
-    """The moment in the time zone Google counts its days in."""
-    return (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(zoneinfo.ZoneInfo(QUOTA_ZONE))
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def google_day(moment):
+    """The date Google counts a search under."""
+    return f"{moment.astimezone(zoneinfo.ZoneInfo(QUOTA_ZONE)):%Y-%m-%d}"
+
+
+def next_reset(moment):
+    """When the day's searches come back, in this computer's time."""
+    zone = zoneinfo.ZoneInfo(QUOTA_ZONE)
+    midnight = datetime.datetime.combine(moment.astimezone(zone).date() + datetime.timedelta(days=1), datetime.time(), zone)
+    return midnight.astimezone()
 
 
 def searches_file():
     return store.root() / "youtube-searches.json"
 
 
-def searches_used():
-    """How many of today's searches are spent. A new Google day starts from 0."""
+def day_count(day):
+    """That day's searches: how many were sent, and whether Google refused the
+    last one for the day's limit. The file holds one day, so another day's
+    number is never carried over; nothing has to run at midnight."""
     kept = store.read_json(searches_file(), {})
-    return kept["used"] if kept.get("pacific_day") == f"{quota_day():%Y-%m-%d}" else 0
+    return kept if kept.get("pacific_day") == day else {"pacific_day": day, "sent": 0, "refused": False}
 
 
-def count_searches(change):
-    """Set today's number to change(number)."""
+def count_search(day, sent=0, refused=False):
+    """Change the count of a search's own day. A search can end after midnight:
+    what it says of the day before must not touch the new one."""
     with store.held(".searches.lock"):
-        store.write_json(searches_file(), {"pacific_day": f"{quota_day():%Y-%m-%d}", "used": change(searches_used())})
+        if store.read_json(searches_file(), {}).get("pacific_day", "") > day:
+            return
+        count = day_count(day)
+        store.write_json(searches_file(), {**count, "sent": max(0, count["sent"] + sent), "refused": refused})
 
 
 def searches_left():
-    left = max(0, DAILY_SEARCHES - searches_used())
-    back = f"all {DAILY_SEARCHES} come back at {next_reset():%H:%M on %Y-%m-%d}, this computer's time"
+    moment = now()
+    count = day_count(google_day(moment))
+    left = 0 if count["refused"] else max(0, DAILY_SEARCHES - count["sent"])
+    back = f"all {DAILY_SEARCHES} come back at {next_reset(moment):%H:%M on %Y-%m-%d}, this computer's time"
     if left > LOW_SEARCHES:
         return f"Searches left today: {left} of {DAILY_SEARCHES}; {back}"
     return (f"Searches are running low, tell the user: {left} of {DAILY_SEARCHES} left today; {back}. "
             "A channel's newest videos (a channel and nothing else) and a playlist's take none")
-
-
-def next_reset(now=None):
-    """When the day's searches come back, in this computer's time."""
-    pacific = quota_day(now)
-    midnight = datetime.datetime.combine(pacific.date() + datetime.timedelta(days=1), datetime.time(), pacific.tzinfo)
-    return midnight.astimezone()
 
 
 def refusal(method, status, reply):
@@ -136,7 +148,7 @@ def refusal(method, status, reply):
     message = re.sub(r"<[^>]+>", "", str(error.get("message", "no reason given")))
     reasons = {str(item.get("reason")) for item in error.get("errors", []) if isinstance(item, dict)}
     if reasons & {"quotaExceeded", "dailyLimitExceeded"}:
-        back = f"{next_reset():%H:%M on %Y-%m-%d}"
+        back = f"{next_reset(now()):%H:%M on %Y-%m-%d}"
         if method == "search":
             return UsedUp(f"Today's YouTube searches are used up (Google gives the key's project {DAILY_SEARCHES} a day); they come back at "
                           f"{back}, this computer's time. Until then a channel's newest videos (a channel and nothing else) and a "
@@ -307,14 +319,15 @@ def listed_videos(key, playlist, count, page):
 def search_request(key, **parameters):
     """One of the day's searches. It is counted before it is sent, so that
     searches running at once are all counted; Google counts a refused one too."""
-    count_searches(lambda used: used + 1)
+    day = google_day(now())
+    count_search(day, sent=1)
     try:
         return get(key, "search", **parameters)
     except Unreachable:
-        count_searches(lambda used: max(0, used - 1))
+        count_search(day, sent=-1)
         raise
     except UsedUp:
-        count_searches(lambda used: max(used, DAILY_SEARCHES))
+        count_search(day, refused=True)
         raise
 
 

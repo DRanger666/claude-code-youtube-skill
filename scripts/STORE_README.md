@@ -84,10 +84,11 @@ delete the kept ones with `delete-answer`.
 
 `youtube-searches.json` counts the skill's YouTube searches in Google's current
 day (Pacific time), so that every search can say how many of the 100 are left.
-It counts a search when it is sent, a refused one included, as Google does, and
-goes to 100 when Google says the day's are used up. Searches made with the same
-key by other programs are not in it. What was searched for and what was found
-are not kept.
+`sent` counts each search as it is sent, a refused one included, as Google
+does; `refused` is true once Google says the day's are used up. The next search
+after midnight there starts a new day at 0. Searches made with the same key by
+other programs are not in it. What was searched for and what was found are not
+kept.
 
 `files/` is your folder: notes and summaries Claude writes when you ask,
 copies of answers you asked for (`store.py copy`), and anything you put there

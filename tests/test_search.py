@@ -74,13 +74,14 @@ class SearchCase(unittest.TestCase):
         self.store = Path(directory.name) / "store"
         self.enterContext(mock.patch.dict(os.environ, {"YOUTUBE_API_KEY": "the-key", "YOUTUBE_STORE": str(self.store)}))
 
-    def spent(self, used, day=None):
+    def spent(self, sent, day=None, refused=False):
         """Set how many searches the store says were made, today or on day."""
         self.store.mkdir(exist_ok=True)
-        (self.store / "youtube-searches.json").write_text(json.dumps({"pacific_day": day or f"{search.quota_day():%Y-%m-%d}", "used": used}))
+        (self.store / "youtube-searches.json").write_text(json.dumps(
+            {"pacific_day": day or search.google_day(search.now()), "sent": sent, "refused": refused}))
 
-    def used(self):
-        return json.loads((self.store / "youtube-searches.json").read_text())["used"]
+    def count(self):
+        return json.loads((self.store / "youtube-searches.json").read_text())
 
     def run_search(self, *arguments, **replies):
         """What the command prints; self.youtube keeps what it asked."""
@@ -127,7 +128,7 @@ More: the same request with page NEXT""")
     def test_the_store_gets_the_day_s_count_and_nothing_of_the_search(self):
         self.run_search("private words", search=found("aaaaaaaaaaa"), videos={"items": [video("aaaaaaaaaaa")]})
         self.assertEqual(sorted(path.name for path in self.store.iterdir()), [".searches.lock", "README.md", "settings.json", "youtube-searches.json"])
-        self.assertEqual(json.loads((self.store / "youtube-searches.json").read_text()), {"pacific_day": f"{search.quota_day():%Y-%m-%d}", "used": 1})
+        self.assertEqual(json.loads((self.store / "youtube-searches.json").read_text()), {"pacific_day": search.google_day(search.now()), "sent": 1, "refused": False})
 
     def test_every_option_reaches_youtube(self):
         self.run_search("x", "--channel", CHANNEL, "--most-viewed", "--length", "long", "--after", "2026-01-01", "--before", "2026-02-01",
@@ -175,30 +176,65 @@ class CountTests(SearchCase):
         self.assertIn("Searches left today: 58 of 100", self.run_search("x", "--page", "P2", search=found()))
         text = self.run_search("--playlist", "PL-a-playlist", playlistItems=ChannelAndPlaylistTests.listed, videos={"items": []})
         self.assertIn("Searches left today: 58 of 100", text)
-        self.assertEqual(self.used(), 42)
+        self.assertEqual(self.count()["sent"], 42)
 
     def test_running_low_is_to_be_told_to_the_user(self):
         self.spent(78)
         self.assertNotIn("running low", self.run_search("x", search=found()))
         self.assertIn("Searches are running low, tell the user: 20 of 100 left today;", self.run_search("x", search=found()))
 
-    def test_a_new_google_day_starts_again(self):
-        self.spent(100, day="2026-12-01")
-        self.assertIn("Searches left today: 99 of 100", self.run_search("x", search=found()))
-
-    def test_google_has_the_last_word(self):
-        self.spent(100)  # Google can have given the project more
-        self.assertIn("0 of 100 left", self.run_search("x", search=found()))
-        self.spent(10)  # other programs can have used the key
-        self.error("x", search=refused(403, "quotaExceeded"))
-        self.assertEqual(self.used(), 100)
-
     def test_a_refused_search_counts_and_one_that_never_arrived_does_not(self):
         self.spent(10)
         self.error("x", search=refused(400, "invalidRelevanceLanguage"))
-        self.assertEqual(self.used(), 11)
+        self.assertEqual(self.count()["sent"], 11)
         self.error("x", search=urllib.error.URLError("no route"))
-        self.assertEqual(self.used(), 11)
+        self.assertEqual(self.count()["sent"], 11)
+
+    def test_google_has_the_last_word(self):
+        self.spent(10)  # another program used the key's other 90
+        self.error("x", search=refused(403, "quotaExceeded"))
+        self.assertIn("0 of 100 left", search.searches_left())
+        # Answered again after all: what is left follows from the count.
+        self.assertIn("Searches left today: 88 of 100", self.run_search("x", search=found()))
+        self.spent(100)  # Google can have given the project more
+        self.assertIn("0 of 100 left", self.run_search("x", search=found()))
+
+
+class ClockTests(SearchCase):
+    """The day changes at midnight Pacific time: 08:00 UTC in winter, 07:00 in
+    summer, whatever this computer's own time zone."""
+
+    def at(self, *moments):
+        """The clock reads each moment in turn, then stays at the last."""
+        times = [datetime.datetime.fromisoformat(f"{moment}+00:00") for moment in moments]
+        return mock.patch.object(search, "now", side_effect=lambda: times.pop(0) if len(times) > 1 else times[0])
+
+    def test_the_count_starts_again_at_the_second_the_day_changes(self):
+        for before, after in [("2026-12-24T07:59:59", "2026-12-24T08:00:00"), ("2026-07-02T06:59:59", "2026-07-02T07:00:00")]:
+            with self.at(before):
+                self.spent(97, refused=True)
+                self.assertIn(": 0 of 100 left today", search.searches_left())
+            with self.at(after):
+                self.assertIn("Searches left today: 100 of 100", search.searches_left())
+                self.assertIn("Searches left today: 99 of 100", self.run_search("x", search=found()))
+
+    def test_a_count_from_days_ago_is_not_carried_over(self):
+        self.spent(100, day="2026-12-01", refused=True)
+        self.assertIn("Searches left today: 99 of 100", self.run_search("x", search=found()))
+
+    def test_a_search_that_ends_after_midnight_leaves_the_new_day_alone(self):
+        for reply in (refused(403, "quotaExceeded"), urllib.error.URLError("no route")):
+            self.spent(5, day="2026-12-24")  # another search already opened the new day
+            with self.at("2026-12-24T07:59:59", "2026-12-24T08:00:01"):
+                self.error("x", search=reply)
+                self.assertIn("Searches left today: 95 of 100", search.searches_left())
+
+    def test_the_return_is_the_next_midnight_there_also_when_clocks_change(self):
+        for moment, back in [("2026-12-24T07:59:00", "2026-12-24T08:00:00"), ("2026-12-24T08:01:00", "2026-12-25T08:00:00"),
+                             ("2026-07-01T12:00:00", "2026-07-02T07:00:00"), ("2027-03-14T08:01:00", "2027-03-15T07:00:00"),
+                             ("2027-11-07T07:01:00", "2027-11-08T08:00:00")]:
+            moment, back = (datetime.datetime.fromisoformat(f"{text}+00:00") for text in (moment, back))
+            self.assertEqual(search.next_reset(moment), back)
 
 
 class ChannelAndPlaylistTests(SearchCase):
@@ -274,11 +310,6 @@ class RefusalTests(SearchCase):
         self.assertRegex(said, r"100 a day\); they come back at \d\d:\d\d on \d{4}-\d\d-\d\d.*newest videos.*still work here, and with a browser tool")
         said = self.error("--channel", CHANNEL, channels=refused(403, "quotaExceeded"))
         self.assertNotIn("still work", said)
-
-    def test_the_day_ends_at_midnight_pacific_time(self):
-        utc = datetime.timezone.utc
-        for now, reset in [((2026, 12, 24, 7, 59), (2026, 12, 24, 8)), ((2026, 12, 24, 8, 1), (2026, 12, 25, 8)), ((2026, 7, 1, 12), (2026, 7, 2, 7))]:
-            self.assertEqual(search.next_reset(datetime.datetime(*now, tzinfo=utc)), datetime.datetime(*reset, tzinfo=utc))
 
     def test_trying_again_is_advised_only_when_it_can_help(self):
         self.assertIn("try again", self.error("x", search=refused(503, "backendError")))
