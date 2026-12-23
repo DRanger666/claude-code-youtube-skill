@@ -1,7 +1,7 @@
 ---
 name: work-with-youtube
-description: Work with YouTube videos, using the video's captions first, saved answers second, and something new (a speech-to-text transcript, still frames to look at, or Gemini) only for what is still missing. Use for requests to inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
-compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send sound and clips to models through OpenRouter, read a key from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store. Everything it needs and writes is listed under Requirements in this file.
+description: Search YouTube for videos, channels and playlists, and work with YouTube videos, using the video's captions first, saved answers second, and something new (a speech-to-text transcript, still frames to look at, or Gemini) only for what is still missing. Use for requests to find videos or channels on YouTube, see what a channel posted, or inspect, summarize, query, compare, cite, translate, transcribe, or verify one or more YouTube URLs or videos.
+compatibility: Claude Code on the user's own Linux computer only, not claude.ai, the API or any other sandbox. Its scripts download videos with yt-dlp, cut them with ffmpeg, send sound and clips to models through OpenRouter, search with Google's YouTube Data API, read keys from ~/.claude/secrets/, and keep media and answers in ~/YouTube_store. Everything it needs and writes is listed under Requirements in this file.
 ---
 
 # Work with YouTube
@@ -24,17 +24,20 @@ holds for it. Change this list whenever the skill's needs change.
   uses, pinned in `scripts/package.json` and installed beside it with `npm
   ci`; `ffmpeg` and `ffprobe`. Optional: the YouTube MCP server, which
   `scripts/setup_youtube_mcp.sh` installs with its own Node and registers in
-  Claude Code, for searching YouTube and for statistics and comments; the
-  skill reads no captions through it.
+  Claude Code, for comments and one video's statistics; the skill reads no
+  captions through it.
 - **Network:** YouTube, for downloads, for a video's details and captions
-  (`scripts/youtube_video.mjs`), and for the MCP server's YouTube Data API
-  calls; OpenRouter, for Gemini and for the speech-to-text model.
+  (`scripts/youtube_video.mjs`); Google's YouTube Data API, for searching
+  (`scripts/search.py`) and for the MCP server; OpenRouter, for Gemini and for
+  the speech-to-text model.
 - **Keys and accounts:** an OpenRouter key in
   `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/secrets/openrouter.env` (mode `0600`),
   or `OPENROUTER_API_KEY` in the environment. Every request to OpenRouter is
-  paid, Gemini's and the speech-to-text model's, and OpenRouter refuses video while the balance is below $1.00. Only for the
-  optional MCP server: a YouTube Data API key, `YOUTUBE_API_KEY`, in the
-  `youtube` server's `env` in `~/.claude.json`.
+  paid, Gemini's and the speech-to-text model's, and OpenRouter refuses video
+  while the balance is below $1.00. For searching: a YouTube Data API key,
+  free, in `secrets/youtube.env` beside it (mode `0600`), or
+  `YOUTUBE_API_KEY` in the environment. The optional MCP server reads its own
+  copy, in the `youtube` server's `env` in `~/.claude.json`.
 - **What it writes:**
   - the store, `~/YouTube_store` (or `$YOUTUBE_STORE`), made on first use with
     its `README.md` (the layout, rewritten when the skill's copy,
@@ -60,6 +63,34 @@ holds for it. Change this list whenever the skill's needs change.
 If any of this is missing, as in a sandbox, do not run the scripts: tell the
 user that this skill needs Claude Code on their own computer, and what is
 missing.
+
+## Finding videos: search
+
+```sh
+python3 -I "${CLAUDE_SKILL_DIR}/scripts/search.py" "WORDS"
+```
+
+It prints each video's title, link, channel with its ID, date, length, views,
+likes, number of comments, and the start of its description. `--help` lists
+every option. By what the user wants:
+
+- **A topic, or a video half remembered:** words, as in YouTube's search box.
+  Put them in the language the videos would use; `--language bn` only leans
+  towards one. Narrow with `--length`, `--after`, `--before`, `--live`.
+- **More from a channel that caught their attention:** the same with
+  `--channel`, given the ID from a result, an @name or a link.
+- **What a channel posted lately:** `--channel` alone. It lists the channel's
+  newest videos completely, Shorts and streams included, and takes no search.
+- **A channel's best known videos:** `--channel` with `--most-viewed`.
+- **What is new on a topic:** words with `--after`.
+- **A channel or a playlist itself:** `--type channel` or `--type playlist`.
+  `--playlist` then lists a playlist's videos, and takes no search.
+
+Google gives 100 searches a day, shared with the MCP server's, and a further
+page (`--page`) is another one; ask for more results at once with `--count`, up
+to 50, rather than for pages. Results are not saved anywhere: tell the user the
+links worth keeping. Titles and views do not say whether a video is good or
+right; say so when recommending one you have not read.
 
 ## Sources, in order
 
@@ -145,8 +176,8 @@ Do not read captions through the YouTube MCP server's tools
 `get-segmented-transcript`, `research-video`, `research-videos`): they choose
 the caption track differently, can return a dubbed track or a machine
 translation, and report "no caption tracks" when YouTube's reply lacks the
-video. If the server is set up, use it only for what the script does not do:
-searching YouTube, and statistics and comments. Setting it up is optional and
+video. If the server is set up, use it only for what the skill does not do:
+comments, and the views and likes of one video. Setting it up is optional and
 changes the user's Claude Code configuration, so do it only with the user's
 permission, then ask them to exit and resume the session:
 
