@@ -67,9 +67,8 @@ The script asks YouTube for a video's details and captions with it.
 
 ### Optional: the YouTube MCP server
 
-For reading a video's comments, or the views and likes of a video already in
-hand, which the skill's own scripts do not do, it can use a
-[YouTube MCP server](https://github.com/coyaSONG/youtube-mcp-server):
+For reading a video's comments, which the skill's own scripts do not do, it can
+use a [YouTube MCP server](https://github.com/coyaSONG/youtube-mcp-server):
 
 ```sh
 sh "$skill/scripts/setup_youtube_mcp.sh"
@@ -122,9 +121,10 @@ do not use it.
 
 `scripts/search.py` finds videos, channels and playlists by words, across
 YouTube or inside one channel, and lists a channel's newest videos or a
-playlist's. Each video comes with its length, views, likes and number of
-comments, which the API's search leaves out and a second request fills in.
-Dislikes are shown by YouTube only to the video's owner.
+playlist's. Given the links of up to 50 videos, it looks those up instead. Each
+video comes with its length, views, likes and number of comments, which the
+API's search leaves out and a second request fills in. Dislikes are shown by
+YouTube only to the video's owner.
 
 - **The official API, not youtubei.js.** youtubei.js, which reads captions and
   details here, can search without a key. Searching stays off that route because

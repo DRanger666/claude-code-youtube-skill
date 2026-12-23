@@ -24,8 +24,7 @@ holds for it. Change this list whenever the skill's needs change.
   uses, pinned in `scripts/package.json` and installed beside it with `npm
   ci`; `ffmpeg` and `ffprobe`. Optional: the YouTube MCP server, which
   `scripts/setup_youtube_mcp.sh` installs with its own Node and registers in
-  Claude Code, for comments and one video's statistics; the skill reads no
-  captions through it.
+  Claude Code, for comments; the skill reads no captions through it.
 - **Network:** YouTube, for downloads, for a video's details and captions
   (`scripts/youtube_video.mjs`); Google's YouTube Data API, for searching
   (`scripts/search.py`) and for the MCP server; OpenRouter, for Gemini and for
@@ -85,6 +84,9 @@ every option. By what the user wants:
 - **What is new on a topic:** words with `--after`.
 - **A channel or a playlist itself:** `--type channel` or `--type playlist`.
   `--playlist` then lists a playlist's videos, and takes no search.
+- **How a video already in hand is doing, or several side by side:** `--videos`
+  with their links, up to 50, and nothing else. It takes no search. The numbers
+  are of that moment; give the date with them.
 
 Google gives 100 searches a day, shared with the MCP server's, and a further
 page (`--page`) is another one; ask for more results at once with `--count`, up
@@ -179,9 +181,9 @@ Do not read captions through the YouTube MCP server's tools
 the caption track differently, can return a dubbed track or a machine
 translation, and report "no caption tracks" when YouTube's reply lacks the
 video. If the server is set up, use it only for what the skill does not do:
-comments, and the views and likes of one video. Setting it up is optional and
-changes the user's Claude Code configuration, so do it only with the user's
-permission, then ask them to exit and resume the session:
+comments. Setting it up is optional and changes the user's Claude Code
+configuration, so do it only with the user's permission, then ask them to exit
+and resume the session:
 
 ```sh
 sh "${CLAUDE_SKILL_DIR}/scripts/setup_youtube_mcp.sh"
