@@ -88,7 +88,9 @@ every option. By what the user wants:
 
 Google gives 100 searches a day, shared with the MCP server's, and a further
 page (`--page`) is another one; ask for more results at once with `--count`, up
-to 50, rather than for pages. Results are not saved anywhere: tell the user the
+to 50, rather than for pages. The last line of every result says how many are
+left; when it says they are running low, tell the user, and keep the rest for
+what matters most to them. Results are not saved anywhere: tell the user the
 links worth keeping. Titles and views do not say whether a video is good or
 right; say so when recommending one you have not read.
 

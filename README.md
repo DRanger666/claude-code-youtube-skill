@@ -132,10 +132,12 @@ Dislikes are shown by YouTube only to the video's owner.
   exact dates, country and language.
 - **100 searches a day,** Google's default for every project, however many
   results each asks for (up to 50). When they are used up, Google refuses, and
-  the script says when they return. It keeps no count of its own: Google
-  reports none, and the MCP server's searches with the same key would be
-  missing from it.
-- **Nothing is saved.** Results go out of date, and the store is arranged by
+  the script says when they return. So that this does not come as a surprise in
+  the middle of something, every result ends with how many are left, and from
+  20 down it asks Claude to tell the user. Google does not report the number, so
+  the script counts its own searches in `youtube-searches.json`, at the top of
+  the store; those the MCP server makes with the same key are missing from it.
+- **No results are saved.** They go out of date, and the store is arranged by
   video, not by topic.
 - **A channel's newest videos come from its upload list,** which is complete
   and takes no search. The API can sort a search by date, but that left out 8
