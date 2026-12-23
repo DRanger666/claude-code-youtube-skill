@@ -356,7 +356,7 @@ class CommandTests(unittest.TestCase):
         result = self.run_script("captions", "talkTalkTa1")
         self.assertEqual(result.returncode, 1)
         self.assertRegex(result.stderr.strip(), r"^The kept captions captions_0-125s_\S+\.md of talkTalkTa1 cannot be "
-                         r"read \(.*\); delete them \(store\.py delete-answer, or delete_answer\) to read the "
+                         r"read \(.*\); delete that saved answer \(store\.py delete-answer\) to read the "
                          r"captions from YouTube again$")
 
     def test_a_video_without_captions_keeps_nothing(self):

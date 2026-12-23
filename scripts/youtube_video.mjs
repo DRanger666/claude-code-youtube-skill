@@ -428,7 +428,7 @@ export async function videoInfo(id, request = newRequest('info', id)) {
 // bot. youtubei.js raises an error only for an unavailable video, so such an
 // answer would read as a video without captions, and send Claude to pay
 // Gemini for a transcript the captions already give. Seen on 2026-12-03:
-// video_info gave "Title: undefined" and "This video has no captions" for a
+// the details came as "Title: undefined" and "This video has no captions" for a
 // video with English captions, which a call a minute later read.
 export function answered(info) {
   const status = info.playability_status?.status;
@@ -601,8 +601,8 @@ function keptCaptions(id) {
   try {
     return { name, record: JSON.parse(readFileSync(`${path}${RECORD}`, 'utf8')), body: readFileSync(`${path}${REPLY}`, 'utf8') };
   } catch (error) {
-    throw new Error(`The kept captions ${name} of ${id} cannot be read (${error.message}); delete them `
-      + '(store.py delete-answer, or delete_answer) to read the captions from YouTube again');
+    throw new Error(`The kept captions ${name} of ${id} cannot be read (${error.message}); delete that saved `
+      + 'answer (store.py delete-answer) to read the captions from YouTube again');
   }
 }
 

@@ -93,9 +93,8 @@ kept.
 `files/` is your folder: notes and summaries Claude writes when you ask,
 copies of answers you asked for (`store.py copy`), and anything you put there
 for Claude to read. The skill and the web connector write there only when
-asked and never delete anything there; the web connector's file tools
-(`save_file`, `read_file`, `list_files`, `copy_answer`) reach this folder and
-nothing else in the store. It does not count toward `max_media_gb`. Deleting
+asked and never delete anything there; the web connector's file tools reach
+this folder and nothing else in the store. It does not count toward `max_media_gb`. Deleting
 the whole store deletes it too.
 
 `youtube-session/` holds the anonymous visitor ID YouTube gave the skill, with
