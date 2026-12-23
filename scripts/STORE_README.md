@@ -15,7 +15,8 @@ YouTube_store/
   settings.json              the disk limits, which you can change
   gemini-requests.jsonl      every Gemini request, one JSON record per line
   speech-requests.jsonl      every speech-to-text request, one JSON record per line
-  youtube-requests.jsonl     every request to YouTube, one JSON record per line
+  youtube-requests.jsonl     every request to YouTube, one JSON record per line (searches are not here)
+  youtube-searches.json      how many of today's YouTube searches are used
   youtube-replies/           YouTube's whole reply to each request that was not ok
   youtube-session/           the YouTube session Claude Code and the connector share
   files/                     yours: Claude's notes, copies of answers, files you put here for Claude
@@ -80,6 +81,13 @@ request's, as in `youtube-requests.jsonl`. Later reads of any part come from
 here and ask YouTube nothing. A video without captions keeps nothing, since
 YouTube may add them later. To read a video's captions from YouTube again,
 delete the kept ones with `delete-answer`.
+
+`youtube-searches.json` counts the skill's YouTube searches in Google's current
+day (Pacific time), so that every search can say how many of the 100 are left.
+It counts a search when it is sent, a refused one included, as Google does, and
+goes to 100 when Google says the day's are used up. Searches made with the same
+key by other programs are not in it. What was searched for and what was found
+are not kept.
 
 `files/` is your folder: notes and summaries Claude writes when you ask,
 copies of answers you asked for (`store.py copy`), and anything you put there

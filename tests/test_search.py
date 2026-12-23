@@ -74,6 +74,14 @@ class SearchCase(unittest.TestCase):
         self.store = Path(directory.name) / "store"
         self.enterContext(mock.patch.dict(os.environ, {"YOUTUBE_API_KEY": "the-key", "YOUTUBE_STORE": str(self.store)}))
 
+    def spent(self, used, day=None):
+        """Set how many searches the store says were made, today or on day."""
+        self.store.mkdir(exist_ok=True)
+        (self.store / "youtube-searches.json").write_text(json.dumps({"pacific_day": day or f"{search.quota_day():%Y-%m-%d}", "used": used}))
+
+    def used(self):
+        return json.loads((self.store / "youtube-searches.json").read_text())["used"]
+
     def run_search(self, *arguments, **replies):
         """What the command prints; self.youtube keeps what it asked."""
         self.youtube = FakeYouTube(**replies)
@@ -94,15 +102,16 @@ class SearchCase(unittest.TestCase):
 class SearchTests(SearchCase):
     def test_a_search_shows_what_helps_to_choose_a_video(self):
         text = self.run_search("spaced repetition", search=found("aaaaaaaaaaa", nextPageToken="NEXT"), videos={"items": [video("aaaaaaaaaaa")]})
-        self.assertEqual(text, f"""Videos for "spaced repetition": 1 shown
+        results, left = text.rsplit("\n\n", 1)
+        self.assertRegex(left, r"^Searches left today: 99 of 100; all 100 come back at \d\d:\d\d on \d{4}-\d\d-\d\d, this computer's time\n$")
+        self.assertEqual(results, f"""Videos for "spaced repetition": 1 shown
 
 1. Title aaaaaaaaaaa
    https://www.youtube.com/watch?v=aaaaaaaaaaa
    A channel ({CHANNEL}) | 2026-12-22 | 14 min 4 s | 4,760 views | 1 like | 5 comments
    About it.
 
-More: the same request with page NEXT
-""")
+More: the same request with page NEXT""")
 
     def test_one_search_and_one_request_for_the_details(self):
         self.run_search("x", search=found("aaaaaaaaaaa", "bbbbbbbbbbb"), videos={"items": []})
@@ -115,9 +124,10 @@ More: the same request with page NEXT
         self.assertEqual(self.youtube.request.get_header("X-goog-api-key"), "the-key")
         self.assertNotIn("the-key", self.youtube.request.full_url)
 
-    def test_nothing_is_written_to_the_store(self):
-        self.run_search("x", search=found("aaaaaaaaaaa"), videos={"items": [video("aaaaaaaaaaa")]})
-        self.assertFalse(self.store.exists())
+    def test_the_store_gets_the_day_s_count_and_nothing_of_the_search(self):
+        self.run_search("private words", search=found("aaaaaaaaaaa"), videos={"items": [video("aaaaaaaaaaa")]})
+        self.assertEqual(sorted(path.name for path in self.store.iterdir()), [".searches.lock", "README.md", "settings.json", "youtube-searches.json"])
+        self.assertEqual(json.loads((self.store / "youtube-searches.json").read_text()), {"pacific_day": f"{search.quota_day():%Y-%m-%d}", "used": 1})
 
     def test_every_option_reaches_youtube(self):
         self.run_search("x", "--channel", CHANNEL, "--most-viewed", "--length", "long", "--after", "2026-01-01", "--before", "2026-02-01",
@@ -140,7 +150,7 @@ More: the same request with page NEXT
         self.assertEqual(self.youtube.asked[1][1]["id"], "aaaaaaaaaaa")
 
     def test_nothing_found_is_said_and_asks_for_no_details(self):
-        self.assertEqual(self.run_search("x", search=found()), 'Videos for "x": nothing found\n')
+        self.assertTrue(self.run_search("x", search=found()).startswith('Videos for "x": nothing found\n\nSearches left'))
         self.assertEqual(self.youtube.methods(), ["search"])
 
     def test_captions_and_language_are_not_the_search_s_business(self):
@@ -156,6 +166,39 @@ More: the same request with page NEXT
                     "contentDetails": {"itemCount": 17}}
         text = self.run_search("unit", "--type", "playlist", search=found("PL-a-playlist", kind="playlist"), playlists={"items": [playlist]})
         self.assertIn(f"https://www.youtube.com/playlist?list=PL-a-playlist\n   Maths ({OTHER}) | 17 videos | made 2025-05-22", text)
+
+
+class CountTests(SearchCase):
+    def test_each_search_is_counted_and_a_listing_is_not(self):
+        self.spent(40)
+        self.run_search("x", search=found())
+        self.assertIn("Searches left today: 58 of 100", self.run_search("x", "--page", "P2", search=found()))
+        text = self.run_search("--playlist", "PL-a-playlist", playlistItems=ChannelAndPlaylistTests.listed, videos={"items": []})
+        self.assertIn("Searches left today: 58 of 100", text)
+        self.assertEqual(self.used(), 42)
+
+    def test_running_low_is_to_be_told_to_the_user(self):
+        self.spent(78)
+        self.assertNotIn("running low", self.run_search("x", search=found()))
+        self.assertIn("Searches are running low, tell the user: 20 of 100 left today;", self.run_search("x", search=found()))
+
+    def test_a_new_google_day_starts_again(self):
+        self.spent(100, day="2026-12-01")
+        self.assertIn("Searches left today: 99 of 100", self.run_search("x", search=found()))
+
+    def test_google_has_the_last_word(self):
+        self.spent(100)  # Google can have given the project more
+        self.assertIn("0 of 100 left", self.run_search("x", search=found()))
+        self.spent(10)  # other programs can have used the key
+        self.error("x", search=refused(403, "quotaExceeded"))
+        self.assertEqual(self.used(), 100)
+
+    def test_a_refused_search_counts_and_one_that_never_arrived_does_not(self):
+        self.spent(10)
+        self.error("x", search=refused(400, "invalidRelevanceLanguage"))
+        self.assertEqual(self.used(), 11)
+        self.error("x", search=urllib.error.URLError("no route"))
+        self.assertEqual(self.used(), 11)
 
 
 class ChannelAndPlaylistTests(SearchCase):
@@ -228,7 +271,7 @@ class EntryTests(unittest.TestCase):
 class RefusalTests(SearchCase):
     def test_a_used_up_day_says_when_searches_return_and_what_still_works(self):
         said = self.error("x", search=refused(403, "quotaExceeded"))
-        self.assertRegex(said, r"100 a day\); they come back at \d\d:\d\d on \d{4}-\d\d-\d\d.*newest videos.*still work")
+        self.assertRegex(said, r"100 a day\); they come back at \d\d:\d\d on \d{4}-\d\d-\d\d.*newest videos.*still work here, and with a browser tool")
         said = self.error("--channel", CHANNEL, channels=refused(403, "quotaExceeded"))
         self.assertNotIn("still work", said)
 

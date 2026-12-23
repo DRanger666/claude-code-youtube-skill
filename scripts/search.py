@@ -15,8 +15,12 @@ takes one unit each of a separate 10,000 a day, a channel's newest videos and a
 playlist's included. A second request fills in what a search leaves out:
 length, views, likes, comments.
 
-The results go to stdout and nowhere else: nothing is written to the store,
-because they go out of date, and the store holds videos, not topics.
+The results go to stdout and nowhere else, because they go out of date and the
+store holds videos, not topics. Only the day's number of searches is kept, in
+youtube-searches.json at the top of the store, since Google does not report it:
+the last line says how many are left, so that a day's work does not end without
+warning. It counts this script's searches; Google counts every program's that
+uses the key.
 
 Captions and the spoken language are left to youtube_video.mjs, which reads the
 video's own tracks: this API calls a video with automatic captions captionless,
@@ -35,13 +39,20 @@ import urllib.request
 import zoneinfo
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python3 -I leaves it off
+
+import store
+
 API = "https://www.googleapis.com/youtube/v3/"
 KEY_NAME = "YOUTUBE_API_KEY"
 TIMEOUT_SECONDS = 30
 MAX_RESULTS = 50
 DEFAULT_RESULTS = 10
 DESCRIPTION_CHARACTERS = 200
-# Google counts its days in Pacific time.
+# Google gives a project this many searches a day, by default, and counts its
+# days in Pacific time.
+DAILY_SEARCHES = 100
+LOW_SEARCHES = 20
 QUOTA_ZONE = "America/Los_Angeles"
 CHANNEL_ID = re.compile(r"UC[\w-]{22}")
 PLAYLIST_ID = re.compile(r"[\w-]{12,}")
@@ -54,6 +65,14 @@ SEARCH_ONLY = ("after", "before", "country", "language") + VIDEO_ONLY
 
 class SearchError(Exception):
     """A search that ended without results; the message says why."""
+
+
+class Unreachable(SearchError):
+    """No answer from Google, so the request did not count."""
+
+
+class UsedUp(SearchError):
+    """Google says the day's allowance is spent."""
 
 
 def key_file():
@@ -74,32 +93,62 @@ def load_key():
     raise SearchError(f"Missing {KEY_NAME} in {path}")
 
 
+def quota_day(now=None):
+    """The moment in the time zone Google counts its days in."""
+    return (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(zoneinfo.ZoneInfo(QUOTA_ZONE))
+
+
+def searches_file():
+    return store.root() / "youtube-searches.json"
+
+
+def searches_used():
+    """How many of today's searches are spent. A new Google day starts from 0."""
+    kept = store.read_json(searches_file(), {})
+    return kept["used"] if kept.get("pacific_day") == f"{quota_day():%Y-%m-%d}" else 0
+
+
+def count_searches(change):
+    """Set today's number to change(number)."""
+    with store.held(".searches.lock"):
+        store.write_json(searches_file(), {"pacific_day": f"{quota_day():%Y-%m-%d}", "used": change(searches_used())})
+
+
+def searches_left():
+    left = max(0, DAILY_SEARCHES - searches_used())
+    back = f"all {DAILY_SEARCHES} come back at {next_reset():%H:%M on %Y-%m-%d}, this computer's time"
+    if left > LOW_SEARCHES:
+        return f"Searches left today: {left} of {DAILY_SEARCHES}; {back}"
+    return (f"Searches are running low, tell the user: {left} of {DAILY_SEARCHES} left today; {back}. "
+            "A channel's newest videos (a channel and nothing else) and a playlist's take none")
+
+
 def next_reset(now=None):
     """When the day's searches come back, in this computer's time."""
-    now = now or datetime.datetime.now(datetime.timezone.utc)
-    pacific = now.astimezone(zoneinfo.ZoneInfo(QUOTA_ZONE))
+    pacific = quota_day(now)
     midnight = datetime.datetime.combine(pacific.date() + datetime.timedelta(days=1), datetime.time(), pacific.tzinfo)
     return midnight.astimezone()
 
 
 def refusal(method, status, reply):
-    """Why the API refused, and what can be done about it."""
+    """The error for a refused request: why, and what can be done about it."""
     error = reply.get("error") if isinstance(reply.get("error"), dict) else {}
     message = re.sub(r"<[^>]+>", "", str(error.get("message", "no reason given")))
     reasons = {str(item.get("reason")) for item in error.get("errors", []) if isinstance(item, dict)}
     if reasons & {"quotaExceeded", "dailyLimitExceeded"}:
         back = f"{next_reset():%H:%M on %Y-%m-%d}"
         if method == "search":
-            return (f"Today's YouTube searches are used up (Google gives the key's project 100 a day); they come back at {back}, "
-                    "this computer's time. Until then a channel's newest videos (a channel and nothing else) and a playlist's still work")
-        return f"The YouTube key's daily allowance is used up; it comes back at {back}, this computer's time"
+            return UsedUp(f"Today's YouTube searches are used up (Google gives the key's project {DAILY_SEARCHES} a day); they come back at "
+                          f"{back}, this computer's time. Until then a channel's newest videos (a channel and nothing else) and a "
+                          "playlist's still work here, and with a browser tool so does the search page of youtube.com")
+        return UsedUp(f"The YouTube key's daily allowance is used up; it comes back at {back}, this computer's time")
     if "playlistNotFound" in reasons:
-        return "YouTube has no such playlist, or it is private"
+        return SearchError("YouTube has no such playlist, or it is private")
     if status >= 500 or reasons & {"rateLimitExceeded", "userRateLimitExceeded"}:
-        return f"YouTube could not answer just now ({status}): {message}; try again in a minute"
+        return SearchError(f"YouTube could not answer just now ({status}): {message}; try again in a minute")
     if "API key" in message:
-        return f"Google rejected the YouTube key ({status}): {message}; check {KEY_NAME} in {key_file()}"
-    return f"YouTube refused the request ({status}): {message}"
+        return SearchError(f"Google rejected the YouTube key ({status}): {message}; check {KEY_NAME} in {key_file()}")
+    return SearchError(f"YouTube refused the request ({status}): {message}")
 
 
 def get(key, method, **parameters):
@@ -115,9 +164,9 @@ def get(key, method, **parameters):
             reply = json.loads(error.read().decode("utf-8", errors="replace"))
         except json.JSONDecodeError:
             reply = {}
-        raise SearchError(refusal(method, error.code, reply if isinstance(reply, dict) else {})) from None
+        raise refusal(method, error.code, reply if isinstance(reply, dict) else {}) from None
     except (urllib.error.URLError, TimeoutError) as error:
-        raise SearchError(f"YouTube could not be reached: {getattr(error, 'reason', None) or error}; try again in a minute") from None
+        raise Unreachable(f"YouTube could not be reached: {getattr(error, 'reason', None) or error}; try again in a minute") from None
 
 
 def channel_reference(text):
@@ -255,9 +304,23 @@ def listed_videos(key, playlist, count, page):
     return [item["contentDetails"]["videoId"] for item in reply.get("items", [])], reply.get("nextPageToken")
 
 
+def search_request(key, **parameters):
+    """One of the day's searches. It is counted before it is sent, so that
+    searches running at once are all counted; Google counts a refused one too."""
+    count_searches(lambda used: used + 1)
+    try:
+        return get(key, "search", **parameters)
+    except Unreachable:
+        count_searches(lambda used: max(0, used - 1))
+        raise
+    except UsedUp:
+        count_searches(lambda used: max(used, DAILY_SEARCHES))
+        raise
+
+
 def searched(key, args, channel_id):
-    reply = get(
-        key, "search", part="snippet", q=args.words, type=args.type, channelId=channel_id, maxResults=args.count, pageToken=args.page,
+    reply = search_request(
+        key, part="snippet", q=args.words, type=args.type, channelId=channel_id, maxResults=args.count, pageToken=args.page,
         order="viewCount" if args.most_viewed else None, videoDuration=args.length, videoDefinition="high" if args.hd else None,
         eventType=LIVE.get(args.live),
         publishedAfter=f"{args.after}T00:00:00Z" if args.after else None,
@@ -290,7 +353,7 @@ def shown(heading, entries, following):
     text = f"{heading}: {len(entries)} shown\n\n" + "\n\n".join(f"{number}. {one}" for number, one in enumerate(entries, 1))
     if not entries:
         text = f"{heading}: nothing found"
-    return text + (f"\n\nMore: the same request with page {following}" if following else "")
+    return text + (f"\n\nMore: the same request with page {following}" if following else "") + f"\n\n{searches_left()}"
 
 
 def parse_arguments():
