@@ -189,7 +189,7 @@ class ChannelAndPlaylistTests(SearchCase):
         ]:
             self.assertEqual(search.channel_reference(text), reference)
         for text in ("Physics and Chips", "https://www.youtube.com/watch?v=aaaaaaaaaaa", ""):
-            with self.assertRaises(argparse.ArgumentTypeError):
+            with self.assertRaisesRegex(argparse.ArgumentTypeError, "search with type channel"):
                 search.channel_reference(text)
 
     def test_a_playlist_is_listed_by_its_id_or_link(self):

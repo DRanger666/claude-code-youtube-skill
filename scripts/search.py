@@ -132,7 +132,7 @@ def channel_reference(text):
     if text and not re.search(r"\s", text):
         return text if text.startswith("@") else f"@{text}"
     raise argparse.ArgumentTypeError("give a channel's @name, its ID (UC...) or a link to it; to find a channel by its title, "
-                                     "search with --type channel")
+                                     "search with type channel")
 
 
 def playlist_reference(text):
