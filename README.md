@@ -20,14 +20,18 @@ and registered on each machine, a material index and request log per video, a
 router between two Gemini keys) without asking whether a local computer needs
 it. This skill shares that history, kept in its git log, and asked that
 question: built for Claude Code on the user's computer, it keeps what that
-setting needs and removed the rest, over-engineering included, so that it
-stays maintainable. Captions come from its own script, everything it keeps is
-in one store on the computer's disk, and each kind of request has one route.
-Claude on the web uses the same skill through
+setting needs and removed the rest, over-engineering included, so that it stays
+maintainable. Captions come from its own script, everything it keeps is in one
+store on the computer's disk, and each kind of request has one route. Claude on
+the web uses the same skill through
 [`claude-web-youtube-connector`](https://github.com/DRanger666/claude-web-youtube-connector),
 its interface for claude.ai: a server on the same computer, reached from the
-internet through Tailscale Funnel, that runs this skill's scripts on its store.
-The skill and the connector are one project.
+internet through a tunnel (Tailscale Funnel or ngrok), that runs this skill's
+scripts on its store. The skill and the connector are one project.
+
+Folder names given as evidence below, such as `2026-12-24-youtube-search`, refer
+to the project's experiment records, which are kept in a separate, private
+repository.
 
 ## Requirements
 
@@ -181,7 +185,7 @@ YouTube only to the video's owner.
   and takes no search. The API can sort a search by date, but that left out 8
   of a channel's 20 newest videos, so the script does not offer it. Sorting by
   views leaves out one or two, and is offered with that warning.
-- **No word on captions.** The API calls a video with automatic captions
+- **Nothing about captions.** The API calls a video with automatic captions
   captionless. Which captions a video has is read from its own tracks, by
   `scripts/youtube_video.mjs`.
 - **Comments are counted, not read.** Reading them is not built.
@@ -211,16 +215,15 @@ tests.
 
 Requests are pinned to Google AI Studio's standard endpoint, with no fallback
 (`provider: {only: ["google-ai-studio"], allow_fallbacks: false,
-require_parameters: true}`). On Vertex, the other provider OpenRouter offers
-for Gemini, a Bengali transcript's times fell behind by up to 16 seconds in
-5 answers of 5, while AI Studio's held; `require_parameters` keeps out any
-endpoint that would ignore a setting. Evidence:
-`2026-11-22-transcript-schema` and `2026-11-23-schema-thinking` in the
-experiments. When Gemini is overloaded or rate limited, the script waits and
-retries; a 402 means the balance needs topping up (OpenRouter refuses video
-below $1.00 of balance, whatever the request costs). OpenRouter can also refuse
-Google's models to an account (a 403 naming the provider's terms); then every
-Gemini request fails the same way, and the error says so.
+require_parameters: true}`). On Vertex, the other provider OpenRouter offers for
+Gemini, a Bengali transcript's times fell behind by up to 16 seconds in 5
+answers of 5, while AI Studio's held; `require_parameters` keeps out any
+endpoint that would ignore a setting. Evidence: `2026-11-22-transcript-schema`
+and `2026-11-23-schema-thinking`. When Gemini is overloaded or rate limited, the
+script waits and retries; a 402 means the balance needs topping up (OpenRouter
+refuses video below $1.00 of balance, whatever the request costs). OpenRouter
+can also refuse Google's models to an account (a 403 naming the provider's
+terms); then every Gemini request fails the same way, and the error says so.
 
 ## The store
 
@@ -231,23 +234,24 @@ names, settings and commands are described in
 the store as `README.md` when it makes the store, and again whenever the
 skill's copy changes, so the folder itself says how to read it.
 
-Kept are the media, every answer (Gemini's, the speech-to-text model's, and
-each video's captions from YouTube) and the YouTube session (below); video
-details are asked again each time, and clips and stills are cut again in a
-second. Captions are kept too, so that a video's captions are read from
-YouTube once and every result of a request lives in one place, under one
-policy. Every answer is kept, one-off questions too, since each one was paid
-for. The store keeps one copy of each answer; `store.py copy` gives the user a
-copy of one when they ask, after it has been read. No request writes a copy
-of its own: a copy made when the request is sent would be one the store knows
-nothing about, and deleting the answer would leave it behind. The user's own
-files, copies included, live in the store's `files/`, which Claude Code and
-the web connector share: one application, one folder. The connector's file tools reach `files/` and nothing else in the
-store, which also holds the YouTube session and every record. A request
-identical to one in progress waits for it and uses its answer (`--repeat` sends
-it anyway). The video ID is checked to be exactly 11 characters of
-`A-Z a-z 0-9 _ -` before any path is made from it; the `yt-` prefix keeps a
-folder name from starting with `-`, and IDs go after `--` on command lines.
+Kept are the media, every answer (Gemini's, the speech-to-text model's, and each
+video's captions from YouTube) and the YouTube session (below); video details
+are asked again each time, and clips and stills are cut again in a second.
+Captions are kept too, so that a video's captions are read from YouTube once and
+every result of a request lives in one place, under one policy. Every answer is
+kept, one-off questions too, since each one was paid for. The store keeps one
+copy of each answer; `store.py copy` gives the user a copy of one when they ask,
+after it has been read. No request writes a copy of its own: a copy made when
+the request is sent would be one the store knows nothing about, and deleting the
+answer would leave it behind. The user's own files, copies included, live in the
+store's `files/`, which Claude Code and the web connector share: one
+application, one folder. The connector's file tools reach `files/` and nothing
+else in the store, which also holds the YouTube session and every record. A
+request identical to one in progress waits for it and uses its answer
+(`--repeat` sends it anyway). The video ID is checked to be exactly 11
+characters of `A-Z a-z 0-9 _ -` before any path is made from it; the `yt-`
+prefix keeps a folder name from starting with `-`, and IDs go after `--` on
+command lines.
 
 Nothing is deleted on its own. Deleting a video removes its media and keeps its
 answers; `--video-only` keeps the audio too, which is enough for transcripts.
@@ -279,7 +283,7 @@ transcript the captions already gave) came on a fresh session.
 
 So `scripts/youtube_video.mjs` keeps the session in the store's
 `youtube-session/` (mode `0700`, files `0600`), and Claude Code and the
-connector use the same one: one returning visitor, which this computer is. A
+connector use the same one, so YouTube sees one returning visitor. A
 long-running connector notices when another process has replaced it and takes
 up the new one. It is not a sign-in: no Google account is involved. A kept
 session starts in 0.2 seconds; a new one took 1.5 seconds, and 16 before
@@ -293,20 +297,19 @@ session is deleted and the video asked for twice more with a new one, since a
 new session's first request has been refused too. Four refusals, over about a
 minute, end in an error that says it says nothing about the captions. Private
 and age-restricted videos also ask for a sign-in, with their own reasons, and
-are not asked again. The 15 seconds are a guess, to be checked against the
-records.
+are not asked again. The 15 seconds are an estimate and have not been tuned.
 
 ## Media: downloaded whole, never in sections
 
 `scripts/media.py` downloads a video the first time a request needs it: its
 video stream at 720p (the best below if it has no 720p), without sound, and its
 audio track, kept in the store as `video.*` and `audio.*`. A transcript
-downloads the audio track alone (`-f ba`): about 1 MB a minute,
-a tenth or less of the video stream, which a transcript never uses. Every clip is cut
-from them locally with ffmpeg. The download is two yt-dlp runs on one reading
-of YouTube's page: `--dump-single-json` reads the details, with the chosen
-streams and their sizes, and `--load-info-json` downloads from them, so the
-size can be checked in between without asking YouTube twice.
+downloads the audio track alone (`-f ba`): about 1 MB a minute, a tenth or less
+of the video stream, which a transcript never uses. Every clip is cut from them
+locally with ffmpeg. The download is two yt-dlp runs on one reading of YouTube's
+page: `--dump-single-json` reads the details, with the chosen streams and their
+sizes, and `--load-info-json` downloads from them, so the size can be checked in
+between without asking YouTube twice.
 
 This is deliberate. YouTube can serve sections of a video, but a section starts
 at the keyframe before its time (up to 5 seconds earlier in a test), so its
@@ -319,7 +322,7 @@ transcribed first is downloaded a second time when a question or stills first
 need the video. The cost is the first
 request's wait (148 seconds for a 78-minute video at 720p) and disk until the
 files are deleted (339 MB for that video). Evidence:
-`2026-11-21-stills-fetch` in the experiments.
+`2026-11-21-stills-fetch`.
 
 Only one yt-dlp runs at a time, for Claude Code and the web connector alike: the
 download holds a lock file in the store, and a request for a video that is being
@@ -327,20 +330,20 @@ downloaded waits and then uses those files. Parallel downloads risk YouTube's
 bot checks, which would stop everything.
 
 A download has no time limit while it is working. yt-dlp prints its progress
-(`--progress-template`: the bytes downloaded so far, and a line when each of
-its post-download steps starts and finishes), and `media.watch` stops it only
-when that byte count has not changed for 2 minutes, or when one of yt-dlp's
-fix-ups runs past 10 minutes. A fix-up is ffmpeg repackaging a downloaded file
-whose container needs it (YouTube's `m4a_dash` audio, HLS pieces, segmented
-live recordings): the streams are copied unchanged into a new file on this
-disk, so nothing downloads and the byte count stands still; 1 GB took 5
-seconds here. A stopped download is reported like a failed one, saying which
-limit it hit. A fixed time limit was not used, because it cannot tell a slow
-download from a stuck one: 600 seconds stopped a healthy download of a 2 h 21
-min livestream recording on claude.ai. The folder's size was not used as the signal: during the 1 GB fix-up it stood
-still for 3.2 seconds, then halved. Evidence: `2026-12-05-download-progress`
-in the experiments. The other programs (reading the details, ffprobe, ffmpeg
-cutting clips) keep a fixed 600 seconds.
+(`--progress-template`: the bytes downloaded so far, and a line when each of its
+post-download steps starts and finishes), and `media.watch` stops it only when
+that byte count has not changed for 2 minutes, or when one of yt-dlp's fix-ups
+runs past 10 minutes. A fix-up is ffmpeg repackaging a downloaded file whose
+container needs it (YouTube's `m4a_dash` audio, HLS pieces, segmented live
+recordings): the streams are copied unchanged into a new local file, so nothing
+downloads and the byte count stands still; 1 GB took 5 seconds in a test. A
+stopped download is reported like a failed one, saying which limit it hit. A
+fixed time limit was not used, because it cannot tell a slow download from a
+stuck one: 600 seconds stopped a healthy download of a 2 h 21 min livestream
+recording on claude.ai. The folder's size was not used as the signal: during the
+1 GB fix-up it stood still for 3.2 seconds, then halved. Evidence:
+`2026-12-05-download-progress`. The other programs (reading the details,
+ffprobe, ffmpeg cutting clips) keep a fixed 600 seconds.
 
 YouTube's changes break older versions of yt-dlp, so when a download fails the
 script runs `uv tool upgrade yt-dlp` once and tries again; the request's record
@@ -351,60 +354,61 @@ notes the upgrade.
 `scripts/transcribe.py` sends a video's sound to Microsoft's MAI-Transcribe 2.5
 through OpenRouter's `/audio/transcriptions`, with the same key: the sound cut
 from the kept audio track (mono MP3, 32 kbps), Azure as the only provider,
-speaker labels on, `verbose_json` with segment and word times. The whole video goes in one request unless `--start` and `--end` are
-given. The readable answer (`speech_START-ENDs_ID.md`) gives one line per
-stretch of speech with its time and speaker number; a segment over 30 seconds
-is split at sentence ends by its words' times. The whole reply is kept beside
-it (`NAME.reply.json`), with times moved to the video's.
+speaker labels on, `verbose_json` with segment and word times. The whole video
+goes in one request unless `--start` and `--end` are given. The readable answer
+(`speech_START-ENDs_ID.md`) gives one line per stretch of speech with its time
+and speaker number; a segment over 30 seconds is split at sentence ends by its
+words' times. The whole reply is kept beside it (`NAME.reply.json`), with times
+moved to the video's.
 
 Transcripts have this one route. Gemini can transcribe too, and with the prompt
 worked out in `2026-11-25-transcript-marking` it marks words whose sound is
-doubtful, which MAI does not. It was left out all the same: it costs about
+doubtful, which MAI does not. It is not used, because it costs about
 twelve times as much, was tested only on clips of 1 and 2 minutes, does not say
 who speaks, and still wrote some guesses unmarked. MAI takes a whole video in
-one request, numbers its speakers, and has been good enough in use. The cost
+one request, numbers its speakers, and has been sufficient in use. The cost
 accepted is having no doubt marks. Gemini transcripts already in a store stay
 readable (`transcript_`), by span too.
 
 It is cheap and fast: $0.10 an hour of audio (Microsoft's price until the end of
 2026). Microsoft's own figures put it first among the models it compared on
 Bengali and Hindi, ahead of Gemini 3.5 Transcribe and ElevenLabs Scribe v2; no
-independent test of it on those languages was found. What the route relies on was checked on 2026-12-05
-(`2026-12-05-mai-transcribe` in the experiments): 2 minutes of the Bengali
-debate in 5.4 s for $0.0034, and the whole 45.5-minute debate in one request,
-a 14.6 MB body, in 18.9 s for $0.076, with 5 speakers, no gap over 5 seconds,
-and times in order.
+independent test of it on those languages was found. What the route relies on
+was checked on 2026-12-05 (`2026-12-05-mai-transcribe`): 2 minutes of the
+Bengali debate in 5.4 s for $0.0034, and the whole 45.5-minute debate in one
+request, a 14.6 MB body, in 18.9 s for $0.076, with 5 speakers, no gap over 5
+seconds, and times in order.
 
-How it compares with YouTube's automatic captions (`2026-12-05-mai-vs-youtube-asr`
-in the experiments): on four hard videos with only automatic captions, two
-Bengali and two Hindi (street interviews, two shouting TV debates; 28.5 minutes,
-$0.048), the two agreed on 85-88% of the words, and on 61% in a shouting match,
-where MAI wrote 57% more words. The owner listened to the disagreements that
-changed the meaning. Neither was clearly better, but they fail in different
-ways. In crosstalk MAI kept speech that YouTube dropped, and it was real, but it
-put two men's words under one speaker. When it mishears, it writes the sound
-(ক্যামেরাব্যান্ড, "dharm respect" for dharmnirpeksh), which Claude can often
-undo from context. It writes some regional verb forms in the standard language
-(পারব for the speaker's পারমু). SKILL.md tells Claude all of this. The conclusion:
-about as good as YouTube's own automatic captions, which makes it a usable
-transcript for a video that has none, at about a twelfth of Gemini's price.
+How it compares with YouTube's automatic captions
+(`2026-12-05-mai-vs-youtube-asr`): on four hard videos with only automatic
+captions, two Bengali and two Hindi (street interviews, two shouting TV debates;
+28.5 minutes, $0.048), the two agreed on 85-88% of the words, and on 61% in a
+shouting match, where MAI wrote 57% more words. Some of the disagreements that
+changed the meaning were checked by ear. Neither was clearly better, but they
+fail in different ways. In crosstalk MAI kept speech that YouTube dropped, and
+it was real, but it put two men's words under one speaker. When it mishears, it
+writes the sound (ক্যামেরাব্যান্ড, "dharm respect" for dharmnirpeksh), which
+Claude can often undo from context. It writes some regional verb forms in the
+standard language (পারব for the speaker's পারমু). SKILL.md tells Claude all of
+this. The conclusion: about as good as YouTube's own automatic captions, which
+makes it a usable transcript for a video that has none, at about a twelfth of
+Gemini's price.
 
-What it does not give: doubt. The reply has no confidence for words or
-segments, so nothing marks an unclear word. The transcript says so in its
-header, and SKILL.md has Claude judge it from what it can see (coherence, the
-language, and whether each word could be what was said there, from its own
-understanding of the language and the subject, with web searches for names and
-terms) and tell the user it is unverified. That judgment is about which words
-fit, never about whether the speaker is right: speakers are often wrong or
-misleading, and a transcript keeps what they said. Speakers are numbers, not names, and hold only
-within one request. Not built: a list of key terms to help with names and
-terms (OpenRouter's `keyterms`, which this model supports), and splitting long
-audio; neither has been tried. Choosing a video's terms would take Claude's and
-the user's judgment, so it would need its own design. A prompt or a language
-hint is untested: OpenRouter's list of this model's parameters does not
-include them. No request has needed splitting so far: a 2 h 21 min
-livestream went through in one request (2026-12-05), though only about 23
-minutes of it had speech.
+What it does not give: doubt. The reply has no confidence for words or segments,
+so nothing marks an unclear word. The transcript says so in its header, and
+SKILL.md has Claude judge it from what it can see (coherence, the language, and
+whether each word could be what was said there, from its own understanding of
+the language and the subject, with web searches for names and terms) and tell
+the user it is unverified. That judgment is about which words fit, never about
+whether the speaker is right: speakers are often wrong or misleading, and a
+transcript keeps what they said. Speakers are numbers, not names, and hold only
+within one request. Not built: a list of key terms to help with names and terms
+(OpenRouter's `keyterms`, which this model supports), and splitting long audio;
+neither has been tried. Choosing a video's terms would take Claude's and the
+user's judgment, so it would need its own design. A prompt or a language hint is
+untested: OpenRouter's list of this model's parameters does not include them. No
+request has needed splitting so far: a 2 h 21 min livestream went through in one
+request (2026-12-05), though only about 23 minutes of it had speech.
 
 ## Questions about a clip
 
@@ -414,7 +418,7 @@ audio as mono AAC, about 0.7 MB a minute, sent inline as `video_url`. Gemini
 hears the sound track too, and reads a 360p clip as well as a 720p one, since it
 reads frames at a fixed size. A clip costs about 101 tokens a second (75 for
 the frames, 26 for the sound). Evidence: `2026-11-20-video-clips` and
-`2026-11-21-video-openrouter` in the experiments.
+`2026-11-21-video-openrouter`.
 
 ## Stills
 
@@ -433,15 +437,16 @@ the end are refused (ffmpeg writes nothing there without an error) and repeated
 times merged. The pictures are JPEG at `-q:v 2`: small text read as well as in
 PNG, which is 3 to 9 times larger. They are not answers, so they are not kept in
 the store and no record is made. Evidence: `2026-12-22-claude-reads-frames`,
-`2026-11-21-content-types` and `2026-11-21-stills-fetch` in the experiments.
+`2026-11-21-content-types` and `2026-11-21-stills-fetch`.
 
 ## Request records
 
 Every Gemini request is recorded as one JSON line in the store's
 `gemini-requests.jsonl` (mode `0600`), and a request that reached Gemini also
 has its record beside its answer as `NAME.record.json`. Records are written by
-Claude Code and by the [web connector](https://github.com/DRanger666/claude-web-youtube-connector)
-alike, since both run the same script. A record holds:
+Claude Code and by the [web
+connector](https://github.com/DRanger666/claude-web-youtube-connector) alike,
+since both run the same script. A record holds:
 
 - the clip, the prompt, a SHA-256 of the prompt exactly as sent, the model and
   settings, who asked (`claude-code` or the connector), and the caller's note on
@@ -461,33 +466,34 @@ alike, since both run the same script. A record holds:
 
 The thought summary is Google's summary of the model's reasoning, not the
 reasoning itself, which the API does not return; the thinking tokens are billed
-in full all the same. For example, the tokens and cost of the last ten requests:
+in full regardless. For example, the tokens and cost of the last ten requests:
 
 ```sh
 tail -n 10 ~/YouTube_store/gemini-requests.jsonl \
   | jq -c '{id, outcome, finish_reason, usage: .usage | {prompt_tokens, completion_tokens, cost}}'
 ```
 
-Every request to YouTube for a video's details or captions is recorded too,
-as one JSON line in the store's `youtube-requests.jsonl` (mode `0600`), by
+Every request to YouTube for a video's details or captions is recorded too, as
+one JSON line in the store's `youtube-requests.jsonl` (mode `0600`), by
 `scripts/youtube_video.mjs`, which Claude Code and the connector both use.
-Captions take two requests: `video` (the details and the list of caption
-tracks) and `captions` (the chosen track's file); a process's first request
-also needs a `session`, whose record says whether it was the `kept` one or a
-`new` one, with `visitor`, a fingerprint of its visitor ID (not the ID).
-A `video` record's `attempt` counts the tries (see The YouTube session). A record holds the command's `id` (shared by its
-requests), the time, the request, the command, the video, who asked and how
-long it took; its `outcome`: `ok`, `incomplete` (YouTube replied, but the reply
-fails the checks, such as a reply without the video or a caption file without
-text) or `error` (no usable reply), with the error; for `video`, the HTTP
-status, YouTube's `status` and `reason`, the title, length, spoken language,
-the caption tracks listed and the one chosen; for `captions`, the track, the
-HTTP status, the size and how many caption lines had text. YouTube's whole
-reply to a request that was not ok is kept in `youtube-replies/` (mode
-`0600`), one file for each try, and `reply` names its file; a reply that was ok is not kept, since it
-is large and its record holds what was read from it. Recording never stops a
-request: if the store cannot be written, a warning says the record is
-missing. For example, every request that was not ok:
+Captions take two requests: `video` (the details and the list of caption tracks)
+and `captions` (the chosen track's file); a process's first request also needs a
+`session`, whose record says whether it was the `kept` one or a `new` one, with
+`visitor`, a fingerprint of its visitor ID (not the ID). A `video` record's
+`attempt` counts the tries (see The YouTube session). A record holds the
+command's `id` (shared by its requests), the time, the request, the command, the
+video, who asked and how long it took; its `outcome`: `ok`, `incomplete`
+(YouTube replied, but the reply fails the checks, such as a reply without the
+video or a caption file without text) or `error` (no usable reply), with the
+error; for `video`, the HTTP status, YouTube's `status` and `reason`, the title,
+length, spoken language, the caption tracks listed and the one chosen; for
+`captions`, the track, the HTTP status, the size and how many caption lines had
+text. YouTube's whole reply to a request that was not ok is kept in
+`youtube-replies/` (mode `0600`), one file for each try, and `reply` names its
+file; a reply that was ok is not kept, since it is large and its record holds
+what was read from it. Recording never stops a request: if the store cannot be
+written, a warning says the record is missing. For example, every request that
+was not ok:
 
 ```sh
 jq -c 'select(.outcome != "ok") | {time, request, video, outcome, status, reason, error, reply}' \

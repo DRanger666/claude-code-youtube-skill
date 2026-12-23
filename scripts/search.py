@@ -106,7 +106,7 @@ def google_day(moment):
 
 
 def next_reset(moment):
-    """When the day's searches come back, in this computer's time."""
+    """When the day's searches come back, in local time."""
     zone = zoneinfo.ZoneInfo(QUOTA_ZONE)
     midnight = datetime.datetime.combine(moment.astimezone(zone).date() + datetime.timedelta(days=1), datetime.time(), zone)
     return midnight.astimezone()
@@ -138,7 +138,7 @@ def searches_left():
     moment = now()
     count = day_count(google_day(moment))
     left = 0 if count["refused"] else max(0, DAILY_SEARCHES - count["sent"])
-    back = f"all {DAILY_SEARCHES} come back at {next_reset(moment):%H:%M on %Y-%m-%d}, this computer's time"
+    back = f"all {DAILY_SEARCHES} come back at {next_reset(moment):%H:%M on %Y-%m-%d}, the user's local time"
     if left > LOW_SEARCHES:
         return f"Searches left today: {left} of {DAILY_SEARCHES}; {back}"
     return (f"Searches are running low, tell the user: {left} of {DAILY_SEARCHES} left today; {back}. "
@@ -154,9 +154,9 @@ def refusal(method, status, reply):
         back = f"{next_reset(now()):%H:%M on %Y-%m-%d}"
         if method == "search":
             return UsedUp(f"Today's YouTube searches are used up (Google gives the key's project {DAILY_SEARCHES} a day); they come back at "
-                          f"{back}, this computer's time. Until then these still work here: {TAKES_NO_SEARCH}. With a browser tool "
+                          f"{back}, the user's local time. Until then these still work here: {TAKES_NO_SEARCH}. With a browser tool "
                           "so does the search page of youtube.com")
-        return UsedUp(f"The YouTube key's daily allowance is used up; it comes back at {back}, this computer's time")
+        return UsedUp(f"The YouTube key's daily allowance is used up; it comes back at {back}, the user's local time")
     if "playlistNotFound" in reasons:
         return SearchError("YouTube has no such playlist, or it is private")
     if status >= 500 or reasons & {"rateLimitExceeded", "userRateLimitExceeded"}:

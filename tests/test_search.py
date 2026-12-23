@@ -104,7 +104,7 @@ class SearchTests(SearchCase):
     def test_a_search_shows_what_helps_to_choose_a_video(self):
         text = self.run_search("spaced repetition", search=found("aaaaaaaaaaa", nextPageToken="NEXT"), videos={"items": [video("aaaaaaaaaaa")]})
         results, left = text.rsplit("\n\n", 1)
-        self.assertRegex(left, r"^Searches left today: 99 of 100; all 100 come back at \d\d:\d\d on \d{4}-\d\d-\d\d, this computer's time\n$")
+        self.assertRegex(left, r"^Searches left today: 99 of 100; all 100 come back at \d\d:\d\d on \d{4}-\d\d-\d\d, the user's local time\n$")
         self.assertEqual(results, f"""Videos for "spaced repetition": 1 shown
 
 1. Title aaaaaaaaaaa
@@ -202,7 +202,7 @@ class CountTests(SearchCase):
 
 class ClockTests(SearchCase):
     """The day changes at midnight Pacific time: 08:00 UTC in winter, 07:00 in
-    summer, whatever this computer's own time zone."""
+    summer, whatever the computer's own time zone."""
 
     def at(self, *moments):
         """The clock reads each moment in turn, then stays at the last."""

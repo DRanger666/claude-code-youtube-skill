@@ -278,7 +278,7 @@ OpenRouter said.
 How good it is: on four hard Bengali and Hindi videos (street interviews, two
 shouting TV debates) it agreed with YouTube's automatic captions on 85-88% of
 the words, and on 61% in a shouting match, where it kept speech that YouTube's
-dropped. Where the two disagreed and the owner listened, neither was clearly
+dropped. Where a disagreement was checked by ear, neither was clearly
 better; they fail in different ways.
 
 ## Stills
