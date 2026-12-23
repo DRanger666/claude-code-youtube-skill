@@ -278,6 +278,37 @@ class ChannelAndPlaylistTests(SearchCase):
         self.assertIn("no such playlist", self.error("--playlist", "PL-a-playlist", playlistItems=refused(404, "playlistNotFound")))
 
 
+class LookUpTests(SearchCase):
+    def test_videos_in_hand_are_shown_in_the_order_given_without_a_search(self):
+        text = self.run_search("--videos", "https://youtu.be/bbbbbbbbbbb?t=9", "aaaaaaaaaaa", "https://www.youtube.com/watch?v=bbbbbbbbbbb",
+                               videos={"items": [video("aaaaaaaaaaa"), video("bbbbbbbbbbb", statistics={"viewCount": "12"})]})
+        self.assertEqual([(method, asked["id"]) for method, asked in self.youtube.asked], [("videos", "bbbbbbbbbbb,aaaaaaaaaaa")])
+        self.assertTrue(text.startswith("Videos asked for: 2 shown\n\n1. Title bbbbbbbbbbb\n"), text)
+        self.assertIn("| 14 min 4 s | 12 views | 1 like | 5 comments", text)
+        self.assertIn("Searches left today: 100 of 100", text)
+
+    def test_the_connector_gives_the_option_once_for_each_video(self):
+        # An ID can begin with a hyphen, so it is joined to the option with =.
+        self.run_search("--videos=-aaaaaaaaaa", "--videos=bbbbbbbbbbb", videos={"items": [video("-aaaaaaaaaa"), video("bbbbbbbbbbb")]})
+        self.assertEqual(self.youtube.asked[0][1]["id"], "-aaaaaaaaaa,bbbbbbbbbbb")
+
+    def test_a_video_youtube_does_not_show_is_named(self):
+        text = self.run_search("--videos", "aaaaaaaaaaa", "ccccccccccc", videos={"items": [video("aaaaaaaaaaa")]})
+        self.assertIn("Videos asked for (YouTube shows nothing for ccccccccccc: private, deleted, or not a video's ID): 1 shown", text)
+        self.assertEqual(self.error("--videos", "ccccccccccc", videos={"items": []}),
+                         "YouTube shows nothing for ccccccccccc: private, deleted, or not a video's ID")
+
+    def test_nothing_else_goes_with_videos_but_a_count_does_no_harm(self):
+        for other in (["words"], ["--channel", CHANNEL], ["--playlist", "PL-a-playlist"], ["--page", "P2"], ["--most-viewed"], ["--type", "channel"]):
+            self.assertIn("give nothing else with them", self.error("--videos=aaaaaaaaaaa", *other))
+        self.run_search("--videos=aaaaaaaaaaa", "--count", "1", videos={"items": [video("aaaaaaaaaaa")]})
+
+    def test_what_is_not_a_video_or_is_too_much_is_refused_before_any_request(self):
+        self.assertIn("not a video's link or 11-character ID: https://www.youtube.com/@physics", self.error("--videos", "https://www.youtube.com/@physics"))
+        self.assertIn("at most 50 videos", self.error("--videos", *(f"{number:011}" for number in range(51))))
+        self.assertEqual(self.youtube.asked, [])
+
+
 class EntryTests(unittest.TestCase):
     def facts(self, **changes):
         return search.video_entry(video("aaaaaaaaaaa", **changes)).split("\n")[2]
@@ -307,7 +338,7 @@ class EntryTests(unittest.TestCase):
 class RefusalTests(SearchCase):
     def test_a_used_up_day_says_when_searches_return_and_what_still_works(self):
         said = self.error("x", search=refused(403, "quotaExceeded"))
-        self.assertRegex(said, r"100 a day\); they come back at \d\d:\d\d on \d{4}-\d\d-\d\d.*newest videos.*still work here, and with a browser tool")
+        self.assertRegex(said, r"100 a day\); they come back at \d\d:\d\d on \d{4}-\d\d-\d\d.*still work here: a channel's newest videos.*by their links. With a browser tool")
         said = self.error("--channel", CHANNEL, channels=refused(403, "quotaExceeded"))
         self.assertNotIn("still work", said)
 
@@ -330,7 +361,7 @@ class RefusalTests(SearchCase):
     def test_options_that_cannot_go_together_are_refused_before_the_key_is_read(self):
         with mock.patch.object(search, "load_key", side_effect=AssertionError("read the key")):
             for arguments, reason in [
-                ([], "Give words to search for, a channel or a playlist"), (["  "], "Give words"),
+                ([], "Give words to search for, a channel, a playlist or videos"), (["  "], "Give words"),
                 (["x", "--after", "2026-01-02", "--before", "2026-01-01"], "Require after < before"),
                 (["x", "--after", "last week"], "not a date written YYYY-MM-DD"), (["x", "--count", "51"], "Require 1 <= count <= 50"),
                 (["x", "--playlist", "PL-a-playlist"], "A playlist is listed whole"), (["x", "--type", "channel", "--hd"], "only for a search for videos"),

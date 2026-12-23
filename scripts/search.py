@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Search YouTube: videos, channels or playlists by words, across YouTube or
-inside one channel; and list a channel's newest videos or a playlist's.
+inside one channel; list a channel's newest videos or a playlist's; and look up
+videos already in hand, for their views and likes now.
 
     search.py "spaced repetition" --length long --after 2026-01-01
     search.py "memory" --channel @osmosis
     search.py --channel @osmosis                 its newest videos
     search.py --channel @osmosis --most-viewed   its most watched
     search.py --playlist PLAYLIST_ID             its videos, in its order
+    search.py --videos LINK LINK                 these videos, as they stand now
 
 It asks YouTube's official Data API with one key, YOUTUBE_API_KEY. A search
 takes one of the 100 a day Google gives the key's project, however many results
 it asks for (up to 50); an extra page is another search. Everything else here
-takes one unit each of a separate 10,000 a day, a channel's newest videos and a
-playlist's included. A second request fills in what a search leaves out:
+takes one unit each of a separate 10,000 a day: a channel's newest videos, a
+playlist's, and up to 50 videos looked up at once. A second request fills in what a search leaves out:
 length, views, likes, comments.
 
 The results go to stdout and nowhere else, because they go out of date and the
@@ -61,6 +63,7 @@ LIVE = {"now": "live", "upcoming": "upcoming", "finished": "completed"}
 VIDEO_ONLY = ("length", "hd", "live", "most_viewed")
 # Options that only a search understands.
 SEARCH_ONLY = ("after", "before", "country", "language") + VIDEO_ONLY
+TAKES_NO_SEARCH = "a channel's newest videos (a channel and nothing else), a playlist's, and looking up videos by their links"
 
 
 class SearchError(Exception):
@@ -139,7 +142,7 @@ def searches_left():
     if left > LOW_SEARCHES:
         return f"Searches left today: {left} of {DAILY_SEARCHES}; {back}"
     return (f"Searches are running low, tell the user: {left} of {DAILY_SEARCHES} left today; {back}. "
-            "A channel's newest videos (a channel and nothing else) and a playlist's take none")
+            f"What takes none: {TAKES_NO_SEARCH}")
 
 
 def refusal(method, status, reply):
@@ -151,8 +154,8 @@ def refusal(method, status, reply):
         back = f"{next_reset(now()):%H:%M on %Y-%m-%d}"
         if method == "search":
             return UsedUp(f"Today's YouTube searches are used up (Google gives the key's project {DAILY_SEARCHES} a day); they come back at "
-                          f"{back}, this computer's time. Until then a channel's newest videos (a channel and nothing else) and a "
-                          "playlist's still work here, and with a browser tool so does the search page of youtube.com")
+                          f"{back}, this computer's time. Until then these still work here: {TAKES_NO_SEARCH}. With a browser tool "
+                          "so does the search page of youtube.com")
         return UsedUp(f"The YouTube key's daily allowance is used up; it comes back at {back}, this computer's time")
     if "playlistNotFound" in reasons:
         return SearchError("YouTube has no such playlist, or it is private")
@@ -204,6 +207,14 @@ def playlist_reference(text):
     if PLAYLIST_ID.fullmatch(text):
         return text
     raise argparse.ArgumentTypeError("give a playlist's ID or a link to it")
+
+
+def video_reference(text):
+    """A video's ID, from the ID or from a link to the video."""
+    found = store.video_id(text)
+    if found:
+        return found
+    raise argparse.ArgumentTypeError(f"not a video's link or 11-character ID: {text}")
 
 
 def day(text):
@@ -302,13 +313,13 @@ KINDS = {
 
 
 def described(key, kind, ids):
-    """The entries for these IDs, in their order. A video that is private or
-    gone has no details and is left out."""
+    """An entry for each of these IDs, by ID, in their order. A video that is
+    private or gone has no details and is left out."""
     if not ids:
-        return []
+        return {}
     method, part, describe = KINDS[kind]
     found = {item["id"]: item for item in get(key, method, part=part, id=",".join(ids), maxResults=MAX_RESULTS).get("items", [])}
-    return [describe(found[one]) for one in ids if one in found]
+    return {one: describe(found[one]) for one in ids if one in found}
 
 
 def listed_videos(key, playlist, count, page):
@@ -344,8 +355,21 @@ def searched(key, args, channel_id):
     return [one for one in ids if one], reply.get("nextPageToken")
 
 
+def looked_up(key, ids):
+    """The heading and the entries of videos that were asked for by name, so
+    one that YouTube does not show is said, not skipped."""
+    entries = described(key, "video", ids)
+    missing = [one for one in ids if one not in entries]
+    gone = f"YouTube shows nothing for {', '.join(missing)}: private, deleted, or not a video's ID"
+    if not entries:
+        raise SearchError(gone)
+    return "Videos asked for" + (f" ({gone})" if missing else ""), entries
+
+
 def results(key, args):
-    """The heading, the entries, and the next page's token if there is one."""
+    """The heading, the entries by ID, and the next page's token if there is one."""
+    if args.videos:
+        return *looked_up(key, args.videos), None
     if args.playlist:
         ids, following = listed_videos(key, args.playlist, args.count, args.page)
         return f"Videos in the playlist {args.playlist}, in its order", described(key, "video", ids), following
@@ -363,7 +387,7 @@ def results(key, args):
 
 
 def shown(heading, entries, following):
-    text = f"{heading}: {len(entries)} shown\n\n" + "\n\n".join(f"{number}. {one}" for number, one in enumerate(entries, 1))
+    text = f"{heading}: {len(entries)} shown\n\n" + "\n\n".join(f"{number}. {one}" for number, one in enumerate(entries.values(), 1))
     if not entries:
         text = f"{heading}: nothing found"
     return text + (f"\n\nMore: the same request with page {following}" if following else "") + f"\n\n{searches_left()}"
@@ -375,6 +399,8 @@ def parse_arguments():
     parser.add_argument("--channel", type=channel_reference,
                         help="only this channel: its @name, ID or link; alone, its newest videos, which takes no search")
     parser.add_argument("--playlist", type=playlist_reference, help="this playlist's videos, by its ID or link; takes no search")
+    parser.add_argument("--videos", type=video_reference, nargs="+", action="extend", metavar="VIDEO",
+                        help=f"look up these videos by link or ID, up to {MAX_RESULTS}, as they stand now; takes no search")
     parser.add_argument("--type", choices=KINDS, default="video", help="what to find (default: video)")
     parser.add_argument("--most-viewed", action="store_true",
                         help="most viewed first, not most relevant: loose matches can come first, and one or two can be missing")
@@ -393,8 +419,14 @@ def parse_arguments():
     if not 1 <= args.count <= MAX_RESULTS:
         parser.error(f"Require 1 <= count <= {MAX_RESULTS}")
     args.words = (args.words or "").strip() or None
-    if not (args.words or args.channel or args.playlist):
-        parser.error("Give words to search for, a channel or a playlist")
+    if not (args.words or args.channel or args.playlist or args.videos):
+        parser.error("Give words to search for, a channel, a playlist or videos")
+    if args.videos:
+        args.videos = list(dict.fromkeys(args.videos))
+        if len(args.videos) > MAX_RESULTS:
+            parser.error(f"Give at most {MAX_RESULTS} videos at once")
+        if args.words or args.channel or args.playlist or args.page or args.type != "video" or any(getattr(args, option) for option in SEARCH_ONLY):
+            parser.error("Videos are looked up as given: give nothing else with them")
     if args.playlist and (args.words or args.channel or args.type != "video" or any(getattr(args, option) for option in SEARCH_ONLY)):
         parser.error("A playlist is listed whole, in its own order: give only count and page with it")
     if args.type != "video" and any(getattr(args, option) for option in VIDEO_ONLY):
