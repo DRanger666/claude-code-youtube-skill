@@ -144,7 +144,7 @@ What the skill depends on is held in two opposite ways, by how it fails:
   versions, and a failed download is plain to see. The skill then runs
   `uv tool upgrade yt-dlp` and tries once more, and the request's record names
   the old and the new version.
-- **A model** is changed only after a comparison in the experiments, or when
+- **A model** is changed only after a comparison with the one in use, or when
   OpenRouter withdraws it. The scripts' `MODEL` names it.
 
 To see whether a newer youtubei.js or a security notice exists, and to move to a
@@ -156,8 +156,13 @@ npm audit --prefix scripts
 npm install --prefix scripts --save-exact youtubei.js@VERSION
 ```
 
-Then run the tests, read the details and the captions of a few videos with the
-script itself, commit the change alone, and install the skill again.
+Then run the tests, compare the details and the captions of a few videos before
+and after, commit the change alone, and install the skill again. A new major
+version does not read the YouTube session kept by an earlier one and starts a new
+one, so restart anything that runs the skill's scripts for days, such as the
+[connector](https://github.com/DRanger666/claude-web-youtube-connector), right
+after installing: on different major versions the two would keep replacing each
+other's session.
 
 ## Searching YouTube
 
