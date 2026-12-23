@@ -1,11 +1,12 @@
 # Claude Code YouTube Skill
 
-The `work-with-youtube` skill lets Claude Code read YouTube videos. It reads a
-video's captions in the language spoken in it first. For a video with no
-usable captions, a speech-to-text model transcribes the sound. For what is
-shown, such as a slide or a board, the skill cuts still frames for Claude to
-look at itself, and Gemini, which can watch video, says what happens in a clip.
-Both models are reached through OpenRouter.
+The `work-with-youtube` skill lets Claude Code find and read YouTube videos. It
+searches YouTube with Google's official API. For a video, it reads the captions
+in the language spoken in it first. For a video with no usable captions, a
+speech-to-text model transcribes the sound. For what is shown, such as a slide
+or a board, the skill cuts still frames for Claude to look at itself, and
+Gemini, which can watch video, says what happens in a clip. Both models are
+reached through OpenRouter.
 
 It is the third of three projects, each built for where it runs.
 [`chatgpt-work-youtube-skill`](https://github.com/DRanger666/chatgpt-work-youtube-skill)
@@ -66,8 +67,8 @@ The script asks YouTube for a video's details and captions with it.
 
 ### Optional: the YouTube MCP server
 
-For searching YouTube, and for statistics and comments, which need a YouTube
-Data API key, the skill can use a
+For reading a video's comments, or the views and likes of a video already in
+hand, which the skill's own scripts do not do, it can use a
 [YouTube MCP server](https://github.com/coyaSONG/youtube-mcp-server):
 
 ```sh
@@ -104,6 +105,47 @@ record keeps the key's fingerprint, the first 8 hex digits of its SHA-256,
 which tells keys apart without revealing them. To find which records used a key
 you hold, compute its fingerprint the same way without printing the key, for
 example `read -rs key; printf %s "$key" | sha256sum | cut -c1-8`.
+
+Searching uses a YouTube Data API key, which is free: in the
+[Google Cloud console](https://console.cloud.google.com/), enable "YouTube Data
+API v3" for a project and create an API key. It goes in
+`~/.claude/secrets/youtube.env`, mode `0600`, or in the environment:
+
+```text
+YOUTUBE_API_KEY=...
+```
+
+Without it only searching stops; captions, transcripts, stills and questions
+do not use it.
+
+## Searching YouTube
+
+`scripts/search.py` finds videos, channels and playlists by words, across
+YouTube or inside one channel, and lists a channel's newest videos or a
+playlist's. Each video comes with its length, views, likes and number of
+comments, which the API's search leaves out and a second request fills in.
+Dislikes are shown by YouTube only to the video's owner.
+
+- **The official API, not youtubei.js.** youtubei.js, which reads captions and
+  details here, can search without a key. Searching stays off that route because
+  a bot check it set off would stop captions too. The official API also has
+  exact dates, country and language.
+- **100 searches a day,** Google's default for every project, however many
+  results each asks for (up to 50). When they are used up, Google refuses, and
+  the script says when they return. It keeps no count of its own: Google
+  reports none, and the MCP server's searches with the same key would be
+  missing from it.
+- **Nothing is saved.** Results go out of date, and the store is arranged by
+  video, not by topic.
+- **A channel's newest videos come from its upload list,** which is complete
+  and takes no search. The API can sort a search by date, but that left out 8
+  of a channel's 20 newest videos, so the script does not offer it. Sorting by
+  views leaves out one or two, and is offered with that warning.
+- **No word on captions.** The API calls a video with automatic captions
+  captionless. Which captions a video has is read from its own tracks, by
+  `scripts/youtube_video.mjs`.
+
+The measurements are in the experiments, `2026-12-24-youtube-search`.
 
 ## One route: OpenRouter, pinned to Google AI Studio
 
